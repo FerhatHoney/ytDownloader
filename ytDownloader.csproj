@@ -12,19 +12,19 @@
 		<!-- Uygulama Bilgileri -->
 		<ApplicationTitle>YouTube İndirici</ApplicationTitle>
 		<ApplicationId>com.companyname.ytdownloader</ApplicationId>
-		<ApplicationDisplayVersion>2.1</ApplicationDisplayVersion>
-		<ApplicationVersion>3</ApplicationVersion>
+		<ApplicationDisplayVersion>2.2</ApplicationDisplayVersion>
+		<ApplicationVersion>4</ApplicationVersion>
+		<ApplicationIcon Condition="Exists('Resources\AppIcon\appicon.ico')">Resources\AppIcon\appicon.ico</ApplicationIcon>
 
 		<!-- Unpackaged Windows Dağıtımı -->
 		<WindowsPackageType>None</WindowsPackageType>
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
 		<TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
 		<Platforms>AnyCPU;x64</Platforms>
-		<PackageIcon>social.png</PackageIcon>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
+		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#18181B" BaseSize="128,128" />
 		<MauiImage Include="Resources\Images\*" />
 		<MauiImage Update="Resources\Images\dotnet_bot.png" Resize="True" BaseSize="300,185" />
 		<MauiFont Include="Resources\Fonts\*" />
@@ -38,6 +38,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Content Include="Resources\AppIcon\appicon.ico" Condition="Exists('Resources\AppIcon\appicon.ico')">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
 		<Content Include="ffmpeg.exe" Condition="Exists('ffmpeg.exe')">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
@@ -52,13 +55,6 @@
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="9.0.9" />
-	</ItemGroup>
-
-	<ItemGroup>
-	  <None Update="social.png">
-	    <Pack>True</Pack>
-	    <PackagePath>\</PackagePath>
-	  </None>
 	</ItemGroup>
 
 </Project>

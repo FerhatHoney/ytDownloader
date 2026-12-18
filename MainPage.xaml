@@ -30,7 +30,7 @@
                     </Border>
                     <VerticalStackLayout VerticalOptions="Center" Spacing="-2">
                         <Label Text="YouTube İndirici" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource TextColor}" />
-                        <Label Text="Pro v2.1 | Çoklu Motor &amp; Kuyruk" FontSize="11" TextColor="{DynamicResource AccentColor}" FontAttributes="Bold" />
+                        <Label Text="Pro v2.2 | Çoklu Motor &amp; Kuyruk" FontSize="11" TextColor="{DynamicResource AccentColor}" FontAttributes="Bold" />
                     </VerticalStackLayout>
                 </HorizontalStackLayout>
 
@@ -221,7 +221,10 @@
                             </VerticalStackLayout>
 
                             <VerticalStackLayout Spacing="2">
-                                <Label Text="🍪 Çerez Dosyası (cookies.txt — Yaş/Bot Kısıtı İçin)" TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold"/>
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <Label Text="🍪 Çerez Dosyası (cookies.txt — Yaş/Bot Kısıtı)" TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold" VerticalOptions="Center"/>
+                                    <Button Grid.Column="1" Text="❓" FontSize="10" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" WidthRequest="24" HeightRequest="22" Padding="0" CornerRadius="11" Clicked="OnCookiesInfoClicked" ToolTipProperties.Text="cookies.txt nasıl hazırlanır?"/>
+                                </Grid>
                                 <Grid ColumnDefinitions="*, Auto, Auto" ColumnSpacing="5">
                                     <Entry x:Name="CookiesPathEntry" IsReadOnly="True" Placeholder="Seçili değil" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource SubTextColor}" FontSize="11" HeightRequest="34"/>
                                     <Button Grid.Column="1" Text="📄 Seç" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" HeightRequest="34" Padding="10,0" CornerRadius="6" Clicked="OnSelectCookiesClicked"/>
@@ -298,13 +301,19 @@
                         <Border.StrokeShape>
                             <RoundRectangle CornerRadius="6"/>
                         </Border.StrokeShape>
-                        <Grid ColumnDefinitions="Auto, *, Auto, *, Auto" ColumnSpacing="8" VerticalOptions="Center">
-                            <Label Text="✂️ Başlangıç:" TextColor="{DynamicResource SubTextColor}" FontSize="11" VerticalOptions="Center"/>
-                            <Entry x:Name="ClipStartEntry" Grid.Column="1" Placeholder="00:01:30 (boş = 00:00)" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="11" HeightRequest="32"/>
-                            <Label Grid.Column="2" Text="Bitiş:" TextColor="{DynamicResource SubTextColor}" FontSize="11" VerticalOptions="Center"/>
-                            <Entry x:Name="ClipEndEntry" Grid.Column="3" Placeholder="00:02:45 (boş = sonu)" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="11" HeightRequest="32"/>
-                            <Button Grid.Column="4" Text="Temizle" FontSize="10" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" HeightRequest="32" Padding="8,0" CornerRadius="5" Clicked="OnClearClipClicked"/>
-                        </Grid>
+                        <VerticalStackLayout Spacing="6">
+                            <Grid ColumnDefinitions="Auto, *, Auto, *, Auto" ColumnSpacing="8" VerticalOptions="Center">
+                                <Label Text="✂️ Başlangıç:" TextColor="{DynamicResource SubTextColor}" FontSize="11" VerticalOptions="Center"/>
+                                <Entry x:Name="ClipStartEntry" Grid.Column="1" Placeholder="00:01:30 veya 01:30" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="11" HeightRequest="32" TextChanged="OnClipTextChanged"/>
+                                <Label Grid.Column="2" Text="Bitiş:" TextColor="{DynamicResource SubTextColor}" FontSize="11" VerticalOptions="Center"/>
+                                <Entry x:Name="ClipEndEntry" Grid.Column="3" Placeholder="00:02:45 (boş = sonu)" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="11" HeightRequest="32" TextChanged="OnClipTextChanged"/>
+                                <Button Grid.Column="4" Text="Temizle" FontSize="10" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" HeightRequest="32" Padding="8,0" CornerRadius="5" Clicked="OnClearClipClicked"/>
+                            </Grid>
+                            <HorizontalStackLayout Spacing="4" VerticalOptions="Center">
+                                <CheckBox x:Name="ExactClipCutCheckBox" IsChecked="False" Color="{DynamicResource AccentColor}" Scale="0.75" VerticalOptions="Center"/>
+                                <Label Text="Hassas kesim (tam saniyeden keser, yeniden kodladığı için biraz daha yavaştır)" TextColor="{DynamicResource SubTextColor}" FontSize="10" VerticalOptions="Center"/>
+                            </HorizontalStackLayout>
+                        </VerticalStackLayout>
                     </Border>
                 </VerticalStackLayout>
             </Border>

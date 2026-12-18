@@ -29,12 +29,7 @@ public class HistoryService
         await _ioLock.WaitAsync();
         try
         {
-            if (!File.Exists(HistoryFilePath))
-                return new List<DownloadHistoryItem>();
-
-            string json = await File.ReadAllTextAsync(HistoryFilePath);
-            return JsonSerializer.Deserialize<List<DownloadHistoryItem>>(json)
-                   ?? new List<DownloadHistoryItem>();
+            return await ReadUnsafeAsync();
         }
         catch
         {
@@ -59,10 +54,7 @@ public class HistoryService
 
             await WriteUnsafeAsync(list);
         }
-        catch
-        {
-            // Geçmiş yazma hatası indirme akışını bozmamalı
-        }
+        catch { }
         finally
         {
             _ioLock.Release();
@@ -105,7 +97,16 @@ public class HistoryService
         try
         {
             if (!File.Exists(ArchiveFilePath)) return 0;
-            return File.ReadLines(ArchiveFilePath).Count(l => !string.IsNullOrWhiteSpace(l));
+
+            // Paralel yt-dlp süreçleriyle çakışmaması için FileShare.ReadWrite ile oku
+            using var fs = new FileStream(ArchiveFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(fs);
+            int count = 0;
+            while (reader.ReadLine() is { } line)
+            {
+                if (!string.IsNullOrWhiteSpace(line)) count++;
+            }
+            return count;
         }
         catch
         {
@@ -135,7 +136,9 @@ public class HistoryService
 
     private async Task WriteUnsafeAsync(List<DownloadHistoryItem> items)
     {
+        string tempPath = HistoryFilePath + ".tmp";
         string json = JsonSerializer.Serialize(items, _jsonOptions);
-        await File.WriteAllTextAsync(HistoryFilePath, json);
+        await File.WriteAllTextAsync(tempPath, json);
+        File.Move(tempPath, HistoryFilePath, overwrite: true);
     }
 }

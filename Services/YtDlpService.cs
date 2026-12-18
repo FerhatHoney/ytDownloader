@@ -23,7 +23,6 @@ public class YtDlpService
         "tr", "en", "en-orig", "de", "fr", "es", "it", "ru", "ar", "ja", "ko"
     ];
 
-    // Çoklu platform modunda otomatik pano yakalama için izin verilen medya alan adları
     private static readonly string[] AutoPasteMediaDomains =
     [
         "youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com",
@@ -33,6 +32,10 @@ public class YtDlpService
 
     private static readonly Regex ProgressRegex = new(
         @"\[download\]\s+([\d.]+)%(?:.*?at\s+([\d.\w]+/?s))?(?:.*?ETA\s+([\d:]+))?",
+        RegexOptions.Compiled);
+
+    private static readonly Regex FfmpegTimeRegex = new(
+        @"time=(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?",
         RegexOptions.Compiled);
 
     private static readonly Regex DestRegex = new(
@@ -51,6 +54,7 @@ public class YtDlpService
     public string ToolsDir { get; }
     public string YtDlpPath { get; }
     public string FfmpegPath { get; }
+    public string FfprobePath { get; }
 
     public YtDlpService()
     {
@@ -68,8 +72,8 @@ public class YtDlpService
 
         YtDlpPath = Path.Combine(ToolsDir, "yt-dlp.exe");
         FfmpegPath = Path.Combine(AppDir, "ffmpeg.exe");
+        FfprobePath = Path.Combine(AppDir, "ffprobe.exe");
 
-        // SFX içinde yt-dlp.exe paketlenmişse ve kalıcı klasörde henüz yoksa ilk seferde kopyala
         string bundledYtDlp = Path.Combine(AppDir, "yt-dlp.exe");
         if (!File.Exists(YtDlpPath) && File.Exists(bundledYtDlp))
         {
@@ -82,7 +86,63 @@ public class YtDlpService
     }
 
     public bool IsFfmpegAvailable => File.Exists(FfmpegPath);
+    public bool IsFfprobeAvailable => File.Exists(FfprobePath);
     public bool IsYtDlpAvailable => File.Exists(YtDlpPath);
+
+    public bool ValidateCookiesFile(string? path, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(path)) return true;
+
+        if (!File.Exists(path))
+        {
+            errorMessage = "Seçili cookies.txt dosyası diskte bulunamadı.";
+            return false;
+        }
+
+        try
+        {
+            bool hasNetscapeHeader = false;
+            bool hasCookieRow = false;
+
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(fs);
+
+            int inspected = 0;
+            while (reader.ReadLine() is { } line && inspected < 40)
+            {
+                inspected++;
+                string trimmed = line.Trim();
+                if (string.IsNullOrEmpty(trimmed)) continue;
+
+                if (trimmed.Contains("Netscape HTTP Cookie File", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("HTTP Cookie File", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasNetscapeHeader = true;
+                    continue;
+                }
+
+                if (!trimmed.StartsWith('#') && trimmed.Split('\t').Length >= 7)
+                {
+                    hasCookieRow = true;
+                    break;
+                }
+            }
+
+            if (!hasNetscapeHeader && !hasCookieRow)
+            {
+                errorMessage = "Dosya geçerli Netscape cookies.txt formatında görünmüyor.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Çerez dosyası okunamadı: {ex.Message}";
+            return false;
+        }
+    }
 
     public bool TryValidateUrl(
         string? rawInput,
@@ -121,7 +181,6 @@ public class YtDlpService
         }
         else if (isAutoPaste)
         {
-            // Otomatik panoda rastgele web linklerini yakalamamak için bilinen medya sitelerini kontrol et
             bool isKnownMedia = AutoPasteMediaDomains.Any(d => IsDomainMatch(host, d));
             if (!isKnownMedia) return false;
             if (uri.AbsolutePath.Length <= 1 && string.IsNullOrEmpty(uri.Query)) return false;
@@ -162,9 +221,13 @@ public class YtDlpService
         string? startRaw,
         string? endRaw,
         out string? sectionArg,
+        out string? rangeLabel,
+        out double? durationSeconds,
         out string? errorMessage)
     {
         sectionArg = null;
+        rangeLabel = null;
+        durationSeconds = null;
         errorMessage = null;
 
         string s = startRaw?.Trim() ?? string.Empty;
@@ -180,7 +243,7 @@ public class YtDlpService
         {
             if (!TryParseTime(s, out startTs))
             {
-                errorMessage = "Başlangıç zamanı geçersiz. Örnek format: 00:01:30 veya 01:30";
+                errorMessage = "Başlangıç zamanı geçersiz. Örnek: 00:01:30, 01:30 veya 90";
                 return false;
             }
         }
@@ -189,7 +252,7 @@ public class YtDlpService
         {
             if (!TryParseTime(e, out TimeSpan parsedEnd))
             {
-                errorMessage = "Bitiş zamanı geçersiz. Örnek format: 00:02:45 veya 02:45";
+                errorMessage = "Bitiş zamanı geçersiz. Örnek: 00:02:45, 02:45 veya 165";
                 return false;
             }
             endTs = parsedEnd;
@@ -204,6 +267,14 @@ public class YtDlpService
         string startFormatted = FormatTimeSpan(startTs);
         string endFormatted = endTs.HasValue ? FormatTimeSpan(endTs.Value) : "inf";
         sectionArg = $"*{startFormatted}-{endFormatted}";
+
+        string startFileTag = startFormatted.Replace(':', '-');
+        string endFileTag = endTs.HasValue ? endFormatted.Replace(':', '-') : "son";
+        rangeLabel = $"{startFileTag}_{endFileTag}";
+
+        if (endTs.HasValue)
+            durationSeconds = (endTs.Value - startTs).TotalSeconds;
+
         return true;
     }
 
@@ -243,7 +314,7 @@ public class YtDlpService
         try
         {
             using var updateCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            updateCts.CancelAfter(TimeSpan.FromSeconds(25));
+            updateCts.CancelAfter(TimeSpan.FromSeconds(60));
 
             var (exitCode, _, _) = await RunCaptureAsync(["-U"], updateCts.Token);
             return exitCode == 0
@@ -261,12 +332,15 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+
         var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
         AddCookiesArg(args, cookiesPath);
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Video bilgisi alınamadı."));
 
@@ -295,12 +369,15 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(90));
+
         var args = new List<string> { "--dump-json", "--flat-playlist", "--no-warnings" };
         AddCookiesArg(args, cookiesPath);
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Oynatma listesi alınamadı."));
 
@@ -365,12 +442,15 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+
         var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
         AddCookiesArg(args, cookiesPath);
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Altyazı bilgisi alınamadı."));
 
@@ -429,12 +509,15 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+
         var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
         AddCookiesArg(args, cookiesPath);
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Format listesi alınamadı."));
 
@@ -501,6 +584,9 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+
         string targetDir = Path.Combine(outputDir, "Kapaklar");
         Directory.CreateDirectory(targetDir);
 
@@ -510,6 +596,7 @@ public class YtDlpService
             "--no-playlist",
             "--no-warnings",
             "--windows-filenames",
+            "--trim-filenames", "140",
             "--write-thumbnail",
             "--convert-thumbnails", "jpg",
             "--ffmpeg-location", AppDir,
@@ -520,7 +607,7 @@ public class YtDlpService
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, _, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, _, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         return exitCode == 0
             ? new DownloadResult(true, false, OutputFilePath: targetDir)
             : new DownloadResult(false, false, ErrorMessage: ExtractFriendlyError(stderr, "Kapak indirilemedi."));
@@ -533,6 +620,9 @@ public class YtDlpService
         string? cookiesPath = null,
         CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+
         string targetDir = Path.Combine(outputDir, "Altyazilar");
         Directory.CreateDirectory(targetDir);
 
@@ -545,6 +635,7 @@ public class YtDlpService
             "--no-playlist",
             "--no-warnings",
             "--windows-filenames",
+            "--trim-filenames", "140",
             isAuto ? "--write-auto-subs" : "--write-subs",
             "--sub-langs", cleanLang,
             "--convert-subs", "srt",
@@ -556,7 +647,7 @@ public class YtDlpService
         args.Add("--");
         args.Add(url);
 
-        var (exitCode, _, stderr) = await RunCaptureAsync(args, ct);
+        var (exitCode, _, stderr) = await RunCaptureAsync(args, timeoutCts.Token);
         return exitCode == 0
             ? new DownloadResult(true, false, OutputFilePath: targetDir)
             : new DownloadResult(false, false, ErrorMessage: ExtractFriendlyError(stderr, "Altyazı indirilemedi."));
@@ -567,10 +658,361 @@ public class YtDlpService
         IProgress<DownloadProgressInfo> progress,
         CancellationToken ct)
     {
+        // Kesit indirmede YouTube+FFmpeg doğrudan HTTP kısıtlaması/donmasını aşmak için
+        // 2 aşamalı yerel kesim motorunu kullan (1: yt-dlp tam hız indir -> 2: yerel FFmpeg kes)
+        if (!string.IsNullOrWhiteSpace(request.ClipSection))
+            return await DownloadClipTwoStepAsync(request, progress, ct);
+
+        return await RunYtDlpDownloadAsync(request, progress, ct);
+    }
+
+    private async Task<DownloadResult> DownloadClipTwoStepAsync(
+        DownloadRequest request,
+        IProgress<DownloadProgressInfo> progress,
+        CancellationToken ct)
+    {
+        if (!TryParseClipSection(request.ClipSection!, out string startFormatted, out double? durationSeconds))
+            return new DownloadResult(false, false, ErrorMessage: "Kesit zaman aralığı çözümlenemedi.");
+
+        durationSeconds ??= request.ClipDurationSeconds;
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "ytDownloader_ClipTmp", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        string safePlaylistTitle = SanitizePathSegment(request.PlaylistTitle, "Arsiv");
+        string targetDir = request.IsPlaylistItem
+            ? Path.Combine(request.OutputDirectory, "Playlist_Arsivleri", safePlaylistTitle)
+            : Path.Combine(request.OutputDirectory, "Tekli_Indirmeler");
+        Directory.CreateDirectory(targetDir);
+
+        string? finalOutputPath = null;
+
+        try
+        {
+            // AŞAMA 1: Kaynağı yt-dlp'nin kendi motoruyla tam hızda geçici klasöre indir
+            var stage1Progress = new Progress<DownloadProgressInfo>(info =>
+            {
+                progress.Report(new DownloadProgressInfo
+                {
+                    Progress = info.Progress.HasValue ? info.Progress.Value * 0.85 : null,
+                    CurrentFileLabel = info.CurrentFileLabel is not null
+                        ? $"✂️ [1/2] {info.CurrentFileLabel.TrimStart('⬇', ' ')}"
+                        : null,
+                    ProgressText = !string.IsNullOrEmpty(info.ProgressText)
+                        ? $"[1/2 Kaynak] {info.ProgressText}"
+                        : null,
+                    IsWarning = info.IsWarning
+                });
+            });
+
+            var tempArgs = BuildClipSourceArguments(request, tempDir);
+            var stage1Result = await ExecuteYtDlpProcessAsync(tempArgs, request, stage1Progress, ct);
+
+            if (stage1Result.WasCancelled)
+                return stage1Result;
+
+            if (!stage1Result.Success)
+                return stage1Result;
+
+            string? sourceFile = stage1Result.OutputFilePath;
+            if (string.IsNullOrWhiteSpace(sourceFile) || !File.Exists(sourceFile))
+            {
+                sourceFile = Directory.GetFiles(tempDir)
+                    .Where(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase) &&
+                                !f.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(f => new FileInfo(f).Length)
+                    .FirstOrDefault();
+            }
+
+            if (string.IsNullOrWhiteSpace(sourceFile) || !File.Exists(sourceFile))
+                return new DownloadResult(false, false, ErrorMessage: "Kesit için indirilen kaynak dosya bulunamadı.");
+
+            // AŞAMA 2: Yerel FFmpeg ile anlık kesim
+            bool isCustomFormat = !string.IsNullOrWhiteSpace(request.CustomFormatId);
+            string fileSuffix = BuildFileSuffix(request, isCustomFormat);
+            string baseTitle = Path.GetFileNameWithoutExtension(sourceFile);
+            string outputExt = request.IsAudioOnly
+                ? GetAudioExtension(request.AudioFormat)
+                : Path.GetExtension(sourceFile);
+
+            string finalFileName = request.IsPlaylistItem
+                ? $"{request.ItemIndex:00} - {baseTitle} ({fileSuffix}){outputExt}"
+                : $"{baseTitle} ({fileSuffix}){outputExt}";
+
+            finalOutputPath = Path.Combine(targetDir, finalFileName);
+
+            progress.Report(new DownloadProgressInfo
+            {
+                Progress = 0.86,
+                CurrentFileLabel = $"✂️ [2/2] Kesiliyor: {finalFileName}",
+                ProgressText = "[2/2 Kesim] FFmpeg yerel kesim yapıyor..."
+            });
+
+            var ffResult = await RunLocalFfmpegTrimAsync(
+                sourceFile,
+                finalOutputPath,
+                startFormatted,
+                durationSeconds,
+                request,
+                progress,
+                ct);
+
+            if (ffResult.WasCancelled)
+            {
+                TryDeleteFile(finalOutputPath);
+                return ffResult;
+            }
+
+            if (!ffResult.Success)
+            {
+                TryDeleteFile(finalOutputPath);
+                return ffResult;
+            }
+
+            if (!File.Exists(finalOutputPath) || new FileInfo(finalOutputPath).Length < 512)
+            {
+                TryDeleteFile(finalOutputPath);
+                return new DownloadResult(
+                    false,
+                    false,
+                    ErrorMessage: "Kesit aralığı video süresinin dışında kaldı veya boş dosya oluştu.");
+            }
+
+            progress.Report(new DownloadProgressInfo
+            {
+                Progress = 1.0,
+                CurrentFileLabel = $"✅ {finalFileName}",
+                ProgressText = "Kesit hazır!"
+            });
+
+            return new DownloadResult(true, false, OutputFilePath: finalOutputPath);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
+    private async Task<DownloadResult> RunLocalFfmpegTrimAsync(
+        string inputPath,
+        string outputPath,
+        string startFormatted,
+        double? durationSeconds,
+        DownloadRequest req,
+        IProgress<DownloadProgressInfo> progress,
+        CancellationToken ct)
+    {
+        var ffArgs = new List<string>
+        {
+            "-y",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-stats",
+            "-ss", startFormatted,
+            "-i", inputPath
+        };
+
+        if (durationSeconds is > 0)
+        {
+            ffArgs.Add("-t");
+            ffArgs.Add(durationSeconds.Value.ToString("0.###", CultureInfo.InvariantCulture));
+        }
+
+        if (req.IsAudioOnly)
+        {
+            ffArgs.Add("-vn");
+            ffArgs.Add("-map_metadata");
+            ffArgs.Add("0");
+
+            string kbps = Regex.Match(req.GlobalQuality, @"\d+").Value;
+            if (string.IsNullOrEmpty(kbps)) kbps = "192";
+
+            switch (req.AudioFormat)
+            {
+                case AudioFormatType.M4a:
+                    ffArgs.AddRange(["-c:a", "aac", "-b:a", $"{kbps}k"]);
+                    break;
+                case AudioFormatType.Opus:
+                    ffArgs.AddRange(["-c:a", "libopus", "-b:a", $"{kbps}k"]);
+                    break;
+                case AudioFormatType.Flac:
+                    ffArgs.AddRange(["-c:a", "flac"]);
+                    break;
+                case AudioFormatType.Wav:
+                    ffArgs.AddRange(["-c:a", "pcm_s16le"]);
+                    break;
+                default:
+                    ffArgs.AddRange(["-c:a", "libmp3lame", "-b:a", $"{kbps}k"]);
+                    break;
+            }
+        }
+        else
+        {
+            bool isMp4 = outputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
+
+            if (req.ForceExactClipCut)
+            {
+                ffArgs.AddRange(["-map", "0:v:0", "-map", "0:a?"]);
+                if (!isMp4)
+                    ffArgs.AddRange(["-map", "0:s?", "-c:s", "copy"]);
+
+                ffArgs.AddRange([
+                    "-c:v", "libx264",
+                    "-preset", "veryfast",
+                    "-crf", "18",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", "192k"
+                ]);
+            }
+            else
+            {
+                ffArgs.AddRange([
+                    "-map", "0",
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero"
+                ]);
+            }
+
+            if (isMp4)
+                ffArgs.AddRange(["-movflags", "+faststart"]);
+        }
+
+        ffArgs.Add(outputPath);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = FfmpegPath,
+            WorkingDirectory = AppDir,
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        foreach (var arg in ffArgs)
+            psi.ArgumentList.Add(arg);
+
+        var stderrTail = new ConcurrentQueue<string>();
+        var stdoutEof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stderrEof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var process = new Process { StartInfo = psi };
+
+        process.OutputDataReceived += (sender, e) =>
+        {
+            if (e.Data is null) stdoutEof.TrySetResult(true);
+        };
+
+        process.ErrorDataReceived += (sender, e) =>
+        {
+            if (e.Data is null)
+            {
+                stderrEof.TrySetResult(true);
+                return;
+            }
+
+            if (ct.IsCancellationRequested || string.IsNullOrEmpty(e.Data)) return;
+
+            var ffMatch = FfmpegTimeRegex.Match(e.Data);
+            if (ffMatch.Success)
+            {
+                int hh = int.Parse(ffMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+                int mm = int.Parse(ffMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+                int ss = int.Parse(ffMatch.Groups[3].Value, CultureInfo.InvariantCulture);
+                double elapsed = hh * 3600d + mm * 60d + ss;
+
+                if (durationSeconds is > 0)
+                {
+                    double ratio = Math.Clamp(elapsed / durationSeconds.Value, 0.0, 1.0);
+                    progress.Report(new DownloadProgressInfo
+                    {
+                        Progress = 0.85 + (ratio * 0.14),
+                        ProgressText = $"[2/2 Kesim] {hh:00}:{mm:00}:{ss:00} (% {ratio * 100:F0})"
+                    });
+                }
+                else
+                {
+                    progress.Report(new DownloadProgressInfo
+                    {
+                        ProgressText = $"[2/2 Kesim] İşleniyor: {hh:00}:{mm:00}:{ss:00}"
+                    });
+                }
+                return;
+            }
+
+            stderrTail.Enqueue(e.Data);
+            while (stderrTail.Count > 10) stderrTail.TryDequeue(out _);
+        };
+
+        using var cancelRegistration = ct.Register(() =>
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
+            catch { }
+        });
+
+        try
+        {
+            if (!process.Start())
+                return new DownloadResult(false, false, ErrorMessage: "ffmpeg.exe başlatılamadı.");
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            await process.WaitForExitAsync(CancellationToken.None);
+            await Task.WhenAll(stdoutEof.Task, stderrEof.Task);
+
+            if (ct.IsCancellationRequested)
+                return new DownloadResult(false, true, ErrorMessage: "Kullanıcı iptal etti.");
+
+            if (process.ExitCode != 0)
+            {
+                string err = ExtractFriendlyError(
+                    string.Join("\n", stderrTail),
+                    $"FFmpeg kesim hatası (kod: {process.ExitCode}).");
+                return new DownloadResult(false, false, ErrorMessage: err);
+            }
+
+            return new DownloadResult(true, false, OutputFilePath: outputPath);
+        }
+        catch (OperationCanceledException)
+        {
+            return new DownloadResult(false, true, ErrorMessage: "Kullanıcı iptal etti.");
+        }
+        catch (Exception ex)
+        {
+            return new DownloadResult(false, false, ErrorMessage: ex.Message);
+        }
+    }
+
+    private Task<DownloadResult> RunYtDlpDownloadAsync(
+        DownloadRequest request,
+        IProgress<DownloadProgressInfo> progress,
+        CancellationToken ct)
+    {
         var args = BuildDownloadArguments(request);
+        return ExecuteYtDlpProcessAsync(args, request, progress, ct);
+    }
+
+    private async Task<DownloadResult> ExecuteYtDlpProcessAsync(
+        List<string> args,
+        DownloadRequest request,
+        IProgress<DownloadProgressInfo> progress,
+        CancellationToken ct)
+    {
         var psi = CreateStartInfo(args);
 
         var stderrTail = new ConcurrentQueue<string>();
+        var stdoutEof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stderrEof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         string? finalFilePath = null;
         bool skippedByArchive = false;
 
@@ -590,6 +1032,12 @@ public class YtDlpService
 
         process.OutputDataReceived += (sender, e) =>
         {
+            if (e.Data is null)
+            {
+                stdoutEof.TrySetResult(true);
+                return;
+            }
+
             if (ct.IsCancellationRequested || string.IsNullOrEmpty(e.Data)) return;
 
             if (e.Data.StartsWith(FinalFileMarker, StringComparison.Ordinal))
@@ -617,9 +1065,16 @@ public class YtDlpService
 
         process.ErrorDataReceived += (sender, e) =>
         {
+            if (e.Data is null)
+            {
+                stderrEof.TrySetResult(true);
+                return;
+            }
+
             if (ct.IsCancellationRequested || string.IsNullOrEmpty(e.Data)) return;
+
             stderrTail.Enqueue(e.Data);
-            while (stderrTail.Count > 6) stderrTail.TryDequeue(out _);
+            while (stderrTail.Count > 10) stderrTail.TryDequeue(out _);
 
             if (e.Data.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
             {
@@ -650,6 +1105,7 @@ public class YtDlpService
             process.BeginErrorReadLine();
 
             await process.WaitForExitAsync(CancellationToken.None);
+            await Task.WhenAll(stdoutEof.Task, stderrEof.Task);
 
             if (ct.IsCancellationRequested)
                 return new DownloadResult(false, true, ErrorMessage: "Kullanıcı iptal etti.");
@@ -678,19 +1134,128 @@ public class YtDlpService
         }
     }
 
+    private List<string> BuildClipSourceArguments(DownloadRequest req, string tempDir)
+    {
+        bool isCustomFormat = !string.IsNullOrWhiteSpace(req.CustomFormatId);
+        int concurrentFragments = req.MaxParallelDownloads switch
+        {
+            >= 3 => 1,
+            2 => 2,
+            _ => 4
+        };
+
+        var args = new List<string>
+        {
+            "--newline",
+            "--progress",
+            "--no-color",
+            "--no-warnings",
+            "--no-quiet",
+            "--no-playlist",
+            "--no-simulate",
+            "--print", $"after_move:{FinalFileMarker}%(filepath,_filename)s",
+            "--windows-filenames",
+            "--trim-filenames", "110",
+            "--no-write-info-json",
+            "--clean-info-json",
+            "--retries", "10",
+            "--fragment-retries", "10",
+            "--retry-sleep", "linear=1::2",
+            "--file-access-retries", "10",
+            "--ffmpeg-location", AppDir
+        };
+
+        if (concurrentFragments > 1)
+        {
+            args.Add("-N");
+            args.Add(concurrentFragments.ToString(CultureInfo.InvariantCulture));
+        }
+
+        AddCookiesArg(args, req.CookiesFilePath);
+
+        if (!string.IsNullOrWhiteSpace(req.RateLimit))
+        {
+            args.Add("--limit-rate");
+            args.Add(req.RateLimit);
+        }
+
+        if (req.IsAudioOnly)
+        {
+            // Ses kesitinde tüm dosyayı dönüştürmeden sadece ham sesi indir; 2. aşamada FFmpeg yalnızca kesiti dönüştürür
+            string audioSelector = req.PreferOriginalAudio
+                ? "bestaudio[format_note*=original]/bestaudio/best"
+                : "bestaudio/best";
+
+            args.AddRange(["-f", audioSelector]);
+        }
+        else
+        {
+            bool hasSubtitle = !string.IsNullOrWhiteSpace(req.SubtitleLanguage);
+            string mergeFmt = (hasSubtitle || req.CodecPreference == VideoCodecPreference.Vp9)
+                ? "mkv"
+                : "mp4";
+
+            string audioGroup = BuildAudioGroupForVideo(req.CodecPreference, req.PreferOriginalAudio);
+            string formatExpr = isCustomFormat
+                ? $"{req.CustomFormatId}+{audioGroup}/{req.CustomFormatId}/bestvideo+bestaudio/best"
+                : BuildVideoFormatExpression(req.GlobalQuality, req.CodecPreference, audioGroup);
+
+            args.AddRange([
+                "-f", formatExpr,
+                "--merge-output-format", mergeFmt
+            ]);
+
+            if (hasSubtitle)
+            {
+                bool isAuto = req.SubtitleLanguage!.Contains("(Oto)", StringComparison.OrdinalIgnoreCase);
+                string cleanLang = req.SubtitleLanguage.Replace(" (Oto)", "", StringComparison.OrdinalIgnoreCase).Trim();
+
+                args.AddRange([
+                    isAuto ? "--write-auto-subs" : "--write-subs",
+                    "--sub-langs", cleanLang,
+                    "--convert-subs", "srt",
+                    "--embed-subs",
+                    "--compat-options", "no-keep-subs"
+                ]);
+            }
+        }
+
+        args.Add("-o");
+        args.Add(Path.Combine(tempDir, "%(title)s.%(ext)s"));
+        args.Add("--");
+        args.Add(req.Url);
+
+        return args;
+    }
+
     private List<string> BuildDownloadArguments(DownloadRequest req)
     {
         bool isCustomFormat = !string.IsNullOrWhiteSpace(req.CustomFormatId);
         string fileSuffix = BuildFileSuffix(req, isCustomFormat);
 
         string safePlaylistTitle = SanitizePathSegment(req.PlaylistTitle, "Arsiv");
+        string targetDir = req.IsPlaylistItem
+            ? Path.Combine(req.OutputDirectory, "Playlist_Arsivleri", safePlaylistTitle)
+            : Path.Combine(req.OutputDirectory, "Tekli_Indirmeler");
+
+        Directory.CreateDirectory(targetDir);
+
         string outputTemplate = req.IsPlaylistItem
-            ? Path.Combine(req.OutputDirectory, "Playlist_Arsivleri", safePlaylistTitle, $"{req.ItemIndex:00} - %(title)s ({fileSuffix}).%(ext)s")
-            : Path.Combine(req.OutputDirectory, "Tekli_Indirmeler", $"%(title)s ({fileSuffix}).%(ext)s");
+            ? Path.Combine(targetDir, $"{req.ItemIndex:00} - %(title)s ({fileSuffix}).%(ext)s")
+            : Path.Combine(targetDir, $"%(title)s ({fileSuffix}).%(ext)s");
+
+        // Paralel indirme arttıkça parça sayısını (-N) düşür; büyük dosyalarda YouTube 403/kopmasını önler
+        int concurrentFragments = req.MaxParallelDownloads switch
+        {
+            >= 3 => 1,
+            2 => 2,
+            _ => 4
+        };
 
         var args = new List<string>
         {
             "--newline",
+            "--progress",
             "--no-color",
             "--no-warnings",
             "--no-quiet",
@@ -699,12 +1264,21 @@ public class YtDlpService
             "--print", $"after_move:{FinalFileMarker}%(filepath,_filename)s",
             "--continue",
             "--windows-filenames",
+            "--trim-filenames", "140",
             "--no-write-info-json",
             "--clean-info-json",
-            "--ffmpeg-location", AppDir,
-            "-N", req.IsAudioOnly ? "16" : "8",
-            "--http-chunk-size", req.IsAudioOnly ? "10M" : "5M"
+            "--retries", "10",
+            "--fragment-retries", "10",
+            "--retry-sleep", "linear=1::2",
+            "--file-access-retries", "10",
+            "--ffmpeg-location", AppDir
         };
+
+        if (concurrentFragments > 1)
+        {
+            args.Add("-N");
+            args.Add(concurrentFragments.ToString(CultureInfo.InvariantCulture));
+        }
 
         AddCookiesArg(args, req.CookiesFilePath);
 
@@ -720,12 +1294,6 @@ public class YtDlpService
             args.Add(req.RateLimit);
         }
 
-        if (!string.IsNullOrWhiteSpace(req.ClipSection))
-        {
-            args.Add("--download-sections");
-            args.Add(req.ClipSection);
-        }
-
         if (req.UseSponsorBlock)
         {
             args.Add("--sponsorblock-remove");
@@ -737,9 +1305,12 @@ public class YtDlpService
 
         if (req.SplitChapters)
         {
+            string chaptersDir = Path.Combine(req.OutputDirectory, "Bolumler");
+            Directory.CreateDirectory(chaptersDir);
+
             args.Add("--split-chapters");
             args.Add("-o");
-            args.Add($"chapter:{Path.Combine(req.OutputDirectory, "Bolumler", "%(title)s", "%(section_number)02d - %(section_title)s.%(ext)s")}");
+            args.Add($"chapter:{Path.Combine(chaptersDir, "%(title)s", "%(section_number)02d - %(section_title)s.%(ext)s")}");
         }
 
         if (req.IsAudioOnly)
@@ -773,7 +1344,6 @@ public class YtDlpService
                 args.Add($"{kbps}K");
             }
 
-            // WAV konteyneri kapak gömmeyi desteklemediği için atlanır
             if (req.AudioFormat != AudioFormatType.Wav)
                 args.Add("--embed-thumbnail");
         }
@@ -816,6 +1386,40 @@ public class YtDlpService
         args.Add(req.Url);
 
         return args;
+    }
+
+    private static string GetAudioExtension(AudioFormatType fmt) => fmt switch
+    {
+        AudioFormatType.M4a => ".m4a",
+        AudioFormatType.Opus => ".opus",
+        AudioFormatType.Flac => ".flac",
+        AudioFormatType.Wav => ".wav",
+        _ => ".mp3"
+    };
+
+    private static bool TryParseClipSection(
+        string sectionArg,
+        out string startFormatted,
+        out double? durationSeconds)
+    {
+        startFormatted = "00:00:00";
+        durationSeconds = null;
+
+        string clean = sectionArg.Trim().TrimStart('*');
+        string[] parts = clean.Split('-', 2);
+        if (parts.Length != 2) return false;
+
+        if (!TryParseTime(parts[0].Trim(), out var startTs)) return false;
+        startFormatted = FormatTimeSpan(startTs);
+
+        string endPart = parts[1].Trim();
+        if (!endPart.Equals("inf", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryParseTime(endPart, out var endTs) || endTs <= startTs) return false;
+            durationSeconds = (endTs - startTs).TotalSeconds;
+        }
+
+        return true;
     }
 
     private static string BuildAudioGroupForVideo(VideoCodecPreference codec, bool preferOriginal)
@@ -867,7 +1471,9 @@ public class YtDlpService
 
     private static string BuildFileSuffix(DownloadRequest req, bool isCustomFormat)
     {
-        string clipTag = !string.IsNullOrWhiteSpace(req.ClipSection) ? "_Kesit" : string.Empty;
+        string clipTag = !string.IsNullOrWhiteSpace(req.ClipRangeLabel)
+            ? $"_Kesit_{req.ClipRangeLabel}"
+            : (!string.IsNullOrWhiteSpace(req.ClipSection) ? "_Kesit" : string.Empty);
 
         if (isCustomFormat)
         {
@@ -1080,19 +1686,33 @@ public class YtDlpService
     {
         if (string.IsNullOrWhiteSpace(stderr)) return fallback;
 
-        var errorLine = stderr
+        var lines = stderr
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => l.Trim())
-            .LastOrDefault(l => l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+            .ToList();
 
-        return string.IsNullOrWhiteSpace(errorLine) ? fallback : errorLine;
+        var errorLine = lines.LastOrDefault(l => l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(errorLine)) return errorLine;
+
+        return lines.LastOrDefault() ?? fallback;
     }
 
-    private static void TryDeleteFile(string path)
+    private static void TryDeleteFile(string? path)
     {
         try
         {
-            if (File.Exists(path)) File.Delete(path);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                File.Delete(path);
+        }
+        catch { }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
         }
         catch { }
     }

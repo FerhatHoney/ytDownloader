@@ -188,6 +188,9 @@ public class DownloadQueueItem : INotifyPropertyChanged
     public string CustomFormatName { get; init; } = string.Empty;
     public string SubtitleLanguage { get; init; } = string.Empty;
     public string? ClipSection { get; init; }
+    public string? ClipRangeLabel { get; init; }
+    public double? ClipDurationSeconds { get; init; }
+    public bool ForceExactClipCut { get; init; }
     public bool IsPlaylistItem { get; init; }
     public string PlaylistTitle { get; init; } = "Arsiv";
     public int PlaylistIndex { get; init; } = 1;
@@ -301,6 +304,10 @@ public class DownloadRequest
     public string? CustomFormatName { get; init; }
     public string? SubtitleLanguage { get; init; }
     public string? ClipSection { get; init; }
+    public string? ClipRangeLabel { get; init; }
+    public double? ClipDurationSeconds { get; init; }
+    public bool ForceExactClipCut { get; init; }
+    public int MaxParallelDownloads { get; init; } = 1;
     public bool UseSponsorBlock { get; init; }
     public bool EmbedChapters { get; init; } = true;
     public bool SplitChapters { get; init; }

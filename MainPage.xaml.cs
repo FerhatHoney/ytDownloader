@@ -55,9 +55,8 @@ public partial class MainPage : ContentPage
         FolderEntry.Text = _downloadDir;
 
         _cookiesPath = Preferences.Default.Get("CookiesPath", string.Empty);
-        CookiesPathEntry.Text = string.IsNullOrEmpty(_cookiesPath) ? string.Empty : Path.GetFileName(_cookiesPath);
+        RefreshCookiesDisplay();
 
-        // Anahtarlar
         AutoPasteSwitch.IsToggled = Preferences.Default.Get("AutoPaste", true);
         BringToFrontSwitch.IsToggled = Preferences.Default.Get("BringToFront", true);
         AutoOpenFolderSwitch.IsToggled = Preferences.Default.Get("AutoOpenFolder", false);
@@ -82,7 +81,6 @@ public partial class MainPage : ContentPage
             UpdateUrlPlaceholder();
         };
 
-        // Seçiciler
         ThemePicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("AppTheme", 1), 0, 3);
         ColorPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("AppColor", 0), 0, 7);
         DefaultAudioPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultAudio", 0), 0, 2);
@@ -100,6 +98,16 @@ public partial class MainPage : ContentPage
         LoadQualityOptions(true);
 
         _ = InitializeSystemAndDataAsync();
+    }
+
+    public void CancelActiveOperations()
+    {
+        try
+        {
+            Clipboard.Default.ClipboardContentChanged -= OnClipboardContentChanged;
+            _downloadCts?.Cancel();
+        }
+        catch { }
     }
 
     private async Task InitializeSystemAndDataAsync()
@@ -136,6 +144,24 @@ public partial class MainPage : ContentPage
             await CheckClipboardAsync();
         }
     }
+
+    private void RefreshCookiesDisplay()
+    {
+        if (string.IsNullOrWhiteSpace(_cookiesPath))
+        {
+            CookiesPathEntry.Text = string.Empty;
+            return;
+        }
+
+        CookiesPathEntry.Text = File.Exists(_cookiesPath)
+            ? Path.GetFileName(_cookiesPath)
+            : $"⚠️ Bulunamadı ({Path.GetFileName(_cookiesPath)})";
+    }
+
+    private string? GetValidCookiesPath() =>
+        !string.IsNullOrWhiteSpace(_cookiesPath) && File.Exists(_cookiesPath)
+            ? _cookiesPath
+            : null;
 
     private void UpdateUrlPlaceholder()
     {
@@ -258,6 +284,7 @@ public partial class MainPage : ContentPage
         {
             HistoryPanel.IsVisible = false;
             UpdateArchiveLabel();
+            RefreshCookiesDisplay();
         }
     }
 
@@ -271,21 +298,41 @@ public partial class MainPage : ContentPage
         }
     }
 
+    private async void OnCookiesInfoClicked(object? sender, EventArgs e)
+    {
+        await DisplayAlert(
+            "Çerez Dosyası (cookies.txt) Nedir?",
+            "Yaş kısıtlamalı (+18), üyelere özel veya YouTube'un 'Bot olmadığınızı doğrulayın' uyarısı verdiği videolarda tarayıcı oturumunuzu kullanır.\n\n" +
+            "Nasıl hazırlanır?\n" +
+            "1. Tarayıcınıza 'Get cookies.txt LOCALLY' eklentisini kurun.\n" +
+            "2. Gizli sekmede YouTube'a giriş yapın, cookies.txt olarak dışa aktarın ve gizli sekmeyi kapatın.\n" +
+            "3. Buradan dosyayı seçin (yalnızca yerel yt-dlp'ye iletilir, dışarıya gönderilmez).",
+            "Anladım");
+    }
+
     private async void OnSelectCookiesClicked(object? sender, EventArgs e)
     {
         string? path = await _windowHelper.PickTextFileAsync(Window);
         if (string.IsNullOrWhiteSpace(path)) return;
 
+        if (!_ytDlp.ValidateCookiesFile(path, out string? errorMsg))
+        {
+            await DisplayAlert("Geçersiz Çerez Dosyası", errorMsg, "Tamam");
+            return;
+        }
+
         _cookiesPath = path;
-        CookiesPathEntry.Text = Path.GetFileName(path);
+        RefreshCookiesDisplay();
         Preferences.Default.Set("CookiesPath", path);
+        StatusLabel.Text = $"Çerez dosyası aktif: {Path.GetFileName(path)}";
     }
 
     private void OnClearCookiesClicked(object? sender, EventArgs e)
     {
         _cookiesPath = string.Empty;
-        CookiesPathEntry.Text = string.Empty;
+        RefreshCookiesDisplay();
         Preferences.Default.Remove("CookiesPath");
+        StatusLabel.Text = "Çerez dosyası kaldırıldı.";
     }
 
     private async void OnClearArchiveClicked(object? sender, EventArgs e)
@@ -320,10 +367,16 @@ public partial class MainPage : ContentPage
         ClipPanel.IsVisible = !ClipPanel.IsVisible;
     }
 
+    private void OnClipTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (!_isInitializing) UpdateSingleVideoStatus();
+    }
+
     private void OnClearClipClicked(object? sender, EventArgs e)
     {
         ClipStartEntry.Text = string.Empty;
         ClipEndEntry.Text = string.Empty;
+        ExactClipCutCheckBox.IsChecked = false;
         UpdateSingleVideoStatus();
     }
 
@@ -507,13 +560,12 @@ public partial class MainPage : ContentPage
         PasteBtn.IsEnabled = false;
         FetchInfoBtn.Text = "...";
 
-        _currentVideoUrl = normalizedUrl;
-        _currentThumbnailUrl = string.Empty;
         _singleCustomFormatId = string.Empty;
         _singleCustomFormatName = string.Empty;
         _singleSelectedSubtitle = string.Empty;
         ClipStartEntry.Text = string.Empty;
         ClipEndEntry.Text = string.Empty;
+        ExactClipCutCheckBox.IsChecked = false;
         ClipPanel.IsVisible = false;
 
         PlaylistSelectionBorder.IsVisible = false;
@@ -525,7 +577,7 @@ public partial class MainPage : ContentPage
         TotalProgressText.IsVisible = false;
         StatusLabel.Text = fetchAsPlaylist ? "Oynatma listesi taranıyor..." : "Medya bilgileri alınıyor...";
 
-        string? cookies = string.IsNullOrWhiteSpace(_cookiesPath) ? null : _cookiesPath;
+        string? cookies = GetValidCookiesPath();
 
         try
         {
@@ -533,6 +585,7 @@ public partial class MainPage : ContentPage
             {
                 var playlist = await _ytDlp.FetchPlaylistInfoAsync(normalizedUrl, RadioAudio.IsChecked, cookies);
 
+                _currentVideoUrl = normalizedUrl;
                 _currentPlaylistTitle = playlist.Title;
                 _playlistItems.Clear();
                 foreach (var item in playlist.Items)
@@ -559,6 +612,7 @@ public partial class MainPage : ContentPage
             {
                 var meta = await _ytDlp.FetchSingleVideoInfoAsync(normalizedUrl, cookies);
 
+                _currentVideoUrl = normalizedUrl;
                 _singleVideoTitle = meta.Title;
                 _currentThumbnailUrl = meta.ThumbnailUrl;
                 VideoTitleLabel.Text = meta.Title;
@@ -569,6 +623,11 @@ public partial class MainPage : ContentPage
                 SingleVideoExtrasPanel.IsVisible = true;
                 StatusLabel.Text = "Medya hazır.";
             }
+        }
+        catch (OperationCanceledException)
+        {
+            StatusLabel.Text = "Tarama zaman aşımına uğradı.";
+            await DisplayAlert("Zaman Aşımı", "Bağlantı yanıt vermedi. İnternetinizi veya linki kontrol edin.", "Tamam");
         }
         catch (Exception ex)
         {
@@ -608,7 +667,7 @@ public partial class MainPage : ContentPage
             clickedBtn.Text = "⏳";
         }
 
-        string? cookies = string.IsNullOrWhiteSpace(_cookiesPath) ? null : _cookiesPath;
+        string? cookies = GetValidCookiesPath();
 
         try
         {
@@ -707,7 +766,7 @@ public partial class MainPage : ContentPage
             clickedBtn.Text = "⏳";
         }
 
-        string? cookies = string.IsNullOrWhiteSpace(_cookiesPath) ? null : _cookiesPath;
+        string? cookies = GetValidCookiesPath();
 
         try
         {
@@ -788,8 +847,7 @@ public partial class MainPage : ContentPage
 
         try
         {
-            string? cookies = string.IsNullOrWhiteSpace(_cookiesPath) ? null : _cookiesPath;
-            var res = await _ytDlp.DownloadThumbnailOnlyAsync(validUrl, _downloadDir, cookies);
+            var res = await _ytDlp.DownloadThumbnailOnlyAsync(validUrl, _downloadDir, GetValidCookiesPath());
 
             if (res.Success)
             {
@@ -819,6 +877,11 @@ public partial class MainPage : ContentPage
         if (!string.IsNullOrEmpty(_singleCustomFormatName))
             parts.Add(_singleCustomFormatName);
 
+        string s = ClipStartEntry.Text?.Trim() ?? string.Empty;
+        string e = ClipEndEntry.Text?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(s) || !string.IsNullOrEmpty(e))
+            parts.Add($"[✂️ {(string.IsNullOrEmpty(s) ? "00:00" : s)}-{(string.IsNullOrEmpty(e) ? "son" : e)}]");
+
         SingleStatusLabel.Text = string.Join(" ", parts);
         SingleStatusLabel.IsVisible = parts.Count > 0;
     }
@@ -829,7 +892,13 @@ public partial class MainPage : ContentPage
     {
         if (_isDownloading || string.IsNullOrWhiteSpace(_currentVideoUrl)) return;
 
-        if (!_ytDlp.TryBuildClipSection(ClipStartEntry.Text, ClipEndEntry.Text, out string? clipSection, out string? clipErr))
+        if (!_ytDlp.TryBuildClipSection(
+                ClipStartEntry.Text,
+                ClipEndEntry.Text,
+                out string? clipSection,
+                out string? clipLabel,
+                out double? clipDuration,
+                out string? clipErr))
         {
             await DisplayAlert("Geçersiz Kesit Aralığı", clipErr, "Tamam");
             return;
@@ -852,6 +921,9 @@ public partial class MainPage : ContentPage
             CustomFormatName = _singleCustomFormatName,
             SubtitleLanguage = _singleSelectedSubtitle,
             ClipSection = clipSection,
+            ClipRangeLabel = clipLabel,
+            ClipDurationSeconds = clipDuration,
+            ForceExactClipCut = ExactClipCutCheckBox.IsChecked,
             IsPlaylistItem = false
         });
 
@@ -977,7 +1049,7 @@ public partial class MainPage : ContentPage
         HistoryHeaderLabel.Text = "📜 İndirme Geçmişi (0)";
     }
 
-    // --- İNDİRME MOTORU (TEKLİ / PLAYLIST / PARALEL KUYRUK) ---
+    // --- İNDİRME MOTORU ---
 
     private void OnCancelClicked(object? sender, EventArgs e)
     {
@@ -994,10 +1066,23 @@ public partial class MainPage : ContentPage
     {
         if (_isDownloading || _isFetching) return;
 
-        if (!_ytDlp.IsFfmpegAvailable)
+        if (!_ytDlp.IsFfmpegAvailable || !_ytDlp.IsFfprobeAvailable)
         {
-            await DisplayAlert("Kritik Hata", "ffmpeg.exe uygulama klasöründe bulunamadı.", "Tamam");
+            await DisplayAlert(
+                "Kritik Hata",
+                "ffmpeg.exe ve ffprobe.exe dosyalarının her ikisi de uygulama klasöründe bulunmalıdır.",
+                "Tamam");
             return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_cookiesPath) && !File.Exists(_cookiesPath))
+        {
+            bool cont = await DisplayAlert(
+                "Çerez Dosyası Bulunamadı",
+                "Ayarlarda seçili cookies.txt dosyası silinmiş veya taşınmış. Çerezsiz devam edilsin mi?",
+                "Devam Et",
+                "Vazgeç");
+            if (!cont) return;
         }
 
         var pendingQueue = _queueItems.Where(q => !q.IsCompleted).ToList();
@@ -1006,6 +1091,8 @@ public partial class MainPage : ContentPage
 
         string validSingleUrl = string.Empty;
         string? singleClipSection = null;
+        string? singleClipLabel = null;
+        double? singleClipDuration = null;
 
         if (!isQueueDownload && !isPlaylistDownload)
         {
@@ -1016,7 +1103,13 @@ public partial class MainPage : ContentPage
                 return;
             }
 
-            if (!_ytDlp.TryBuildClipSection(ClipStartEntry.Text, ClipEndEntry.Text, out singleClipSection, out string? clipErr))
+            if (!_ytDlp.TryBuildClipSection(
+                    ClipStartEntry.Text,
+                    ClipEndEntry.Text,
+                    out singleClipSection,
+                    out singleClipLabel,
+                    out singleClipDuration,
+                    out string? clipErr))
             {
                 await DisplayAlert("Geçersiz Kesit Aralığı", clipErr, "Tamam");
                 return;
@@ -1035,7 +1128,7 @@ public partial class MainPage : ContentPage
 
         int maxParallel = ParallelCountPicker.SelectedIndex + 1;
         string? rateLimit = GetSelectedRateLimit();
-        string? cookiesPath = string.IsNullOrWhiteSpace(_cookiesPath) ? null : _cookiesPath;
+        string? cookiesPath = GetValidCookiesPath();
         string? archivePath = UseArchiveSwitch.IsToggled ? _historyService.ArchiveFilePath : null;
         bool useSponsorBlock = SponsorBlockSwitch.IsToggled;
         bool embedChapters = EmbedChaptersSwitch.IsToggled;
@@ -1075,9 +1168,11 @@ public partial class MainPage : ContentPage
                 using var semaphore = new SemaphoreSlim(maxParallel);
                 var tasks = pendingQueue.Select(async (qItem, idx) =>
                 {
-                    await semaphore.WaitAsync(ct);
+                    bool acquired = false;
                     try
                     {
+                        await semaphore.WaitAsync(ct);
+                        acquired = true;
                         if (ct.IsCancellationRequested) return;
 
                         MainThread.BeginInvokeOnMainThread(() =>
@@ -1099,6 +1194,10 @@ public partial class MainPage : ContentPage
                             CustomFormatName = qItem.CustomFormatName,
                             SubtitleLanguage = qItem.SubtitleLanguage,
                             ClipSection = qItem.ClipSection,
+                            ClipRangeLabel = qItem.ClipRangeLabel,
+                            ClipDurationSeconds = qItem.ClipDurationSeconds,
+                            ForceExactClipCut = qItem.ForceExactClipCut,
+                            MaxParallelDownloads = maxParallel,
                             UseSponsorBlock = useSponsorBlock,
                             EmbedChapters = embedChapters,
                             SplitChapters = splitChapters,
@@ -1132,36 +1231,53 @@ public partial class MainPage : ContentPage
                         if (result.WasCancelled)
                         {
                             lock (stateLock) wasCancelled = true;
-                            MainThread.BeginInvokeOnMainThread(() => qItem.StatusText = "❌ İptal edildi");
+                            MainThread.BeginInvokeOnMainThread(() =>
+                            {
+                                qItem.IsProgressVisible = false;
+                                qItem.StatusText = "❌ İptal edildi";
+                            });
                             return;
                         }
 
                         if (result.Success)
                         {
-                            qItem.IsCompleted = true;
-                            qItem.Progress = 1.0;
-
                             if (result.SkippedByArchive)
                             {
                                 lock (stateLock) { skippedCount++; completedCount++; }
-                                MainThread.BeginInvokeOnMainThread(() => qItem.StatusText = "⏭ Arşivde mevcut (atlandı)");
+                                MainThread.BeginInvokeOnMainThread(() =>
+                                {
+                                    qItem.IsCompleted = true;
+                                    qItem.Progress = 1.0;
+                                    qItem.IsProgressVisible = false;
+                                    qItem.StatusText = "⏭ Arşivde mevcut (atlandı)";
+                                });
                             }
                             else
                             {
                                 lock (stateLock) { successCount++; completedCount++; }
-                                MainThread.BeginInvokeOnMainThread(() => qItem.StatusText = "✅ Tamamlandı");
+                                MainThread.BeginInvokeOnMainThread(() =>
+                                {
+                                    qItem.IsCompleted = true;
+                                    qItem.Progress = 1.0;
+                                    qItem.IsProgressVisible = false;
+                                    qItem.StatusText = "✅ Tamamlandı";
+                                });
                                 await RecordHistoryAsync(qItem.Title, qItem.Url, BuildHistoryBadge(req), result.OutputFilePath);
                             }
                         }
                         else
                         {
-                            qItem.HasError = true;
                             lock (stateLock)
                             {
                                 completedCount++;
                                 failedDetails.Add($"{qItem.Title}: {result.ErrorMessage}");
                             }
-                            MainThread.BeginInvokeOnMainThread(() => qItem.StatusText = $"❌ Hata: {result.ErrorMessage}");
+                            MainThread.BeginInvokeOnMainThread(() =>
+                            {
+                                qItem.HasError = true;
+                                qItem.IsProgressVisible = false;
+                                qItem.StatusText = $"❌ {result.ErrorMessage}";
+                            });
                         }
 
                         int doneNow;
@@ -1176,9 +1292,13 @@ public partial class MainPage : ContentPage
                             }
                         });
                     }
+                    catch (OperationCanceledException)
+                    {
+                        lock (stateLock) wasCancelled = true;
+                    }
                     finally
                     {
-                        semaphore.Release();
+                        if (acquired) semaphore.Release();
                     }
                 }).ToList();
 
@@ -1194,9 +1314,11 @@ public partial class MainPage : ContentPage
                 using var semaphore = new SemaphoreSlim(maxParallel);
                 var tasks = selectedPlaylistItems.Select(async (item, idx) =>
                 {
-                    await semaphore.WaitAsync(ct);
+                    bool acquired = false;
                     try
                     {
+                        await semaphore.WaitAsync(ct);
+                        acquired = true;
                         if (ct.IsCancellationRequested) return;
 
                         int itemNo = idx + 1;
@@ -1225,6 +1347,7 @@ public partial class MainPage : ContentPage
                             CustomFormatId = item.CustomFormatId,
                             CustomFormatName = item.CustomFormatName,
                             SubtitleLanguage = item.SelectedSubtitle,
+                            MaxParallelDownloads = maxParallel,
                             UseSponsorBlock = useSponsorBlock,
                             EmbedChapters = embedChapters,
                             SplitChapters = splitChapters,
@@ -1258,22 +1381,35 @@ public partial class MainPage : ContentPage
                         if (result.WasCancelled)
                         {
                             lock (stateLock) wasCancelled = true;
-                            MainThread.BeginInvokeOnMainThread(() => item.LiveStatus = "❌ İptal edildi");
+                            MainThread.BeginInvokeOnMainThread(() =>
+                            {
+                                item.IsDownloadingRow = false;
+                                item.LiveStatus = "❌ İptal edildi";
+                            });
                             return;
                         }
 
                         if (result.Success)
                         {
-                            item.Progress = 1.0;
                             if (result.SkippedByArchive)
                             {
                                 lock (stateLock) { skippedCount++; completedCount++; }
-                                MainThread.BeginInvokeOnMainThread(() => item.LiveStatus = "⏭ Arşivde mevcut");
+                                MainThread.BeginInvokeOnMainThread(() =>
+                                {
+                                    item.Progress = 1.0;
+                                    item.IsDownloadingRow = false;
+                                    item.LiveStatus = "⏭ Arşivde mevcut";
+                                });
                             }
                             else
                             {
                                 lock (stateLock) { successCount++; completedCount++; }
-                                MainThread.BeginInvokeOnMainThread(() => item.LiveStatus = "✅ Tamamlandı");
+                                MainThread.BeginInvokeOnMainThread(() =>
+                                {
+                                    item.Progress = 1.0;
+                                    item.IsDownloadingRow = false;
+                                    item.LiveStatus = "✅ Tamamlandı";
+                                });
                                 await RecordHistoryAsync(item.Title, item.Url, BuildHistoryBadge(req), result.OutputFilePath);
                             }
                         }
@@ -1284,7 +1420,11 @@ public partial class MainPage : ContentPage
                                 completedCount++;
                                 failedDetails.Add($"{item.Title}: {result.ErrorMessage}");
                             }
-                            MainThread.BeginInvokeOnMainThread(() => item.LiveStatus = $"❌ Hata");
+                            MainThread.BeginInvokeOnMainThread(() =>
+                            {
+                                item.IsDownloadingRow = false;
+                                item.LiveStatus = "❌ Hata";
+                            });
                         }
 
                         int doneNow;
@@ -1299,9 +1439,13 @@ public partial class MainPage : ContentPage
                             }
                         });
                     }
+                    catch (OperationCanceledException)
+                    {
+                        lock (stateLock) wasCancelled = true;
+                    }
                     finally
                     {
-                        semaphore.Release();
+                        if (acquired) semaphore.Release();
                     }
                 }).ToList();
 
@@ -1324,6 +1468,10 @@ public partial class MainPage : ContentPage
                     CustomFormatName = _singleCustomFormatName,
                     SubtitleLanguage = _singleSelectedSubtitle,
                     ClipSection = singleClipSection,
+                    ClipRangeLabel = singleClipLabel,
+                    ClipDurationSeconds = singleClipDuration,
+                    ForceExactClipCut = ExactClipCutCheckBox.IsChecked,
+                    MaxParallelDownloads = 1,
                     UseSponsorBlock = useSponsorBlock,
                     EmbedChapters = embedChapters,
                     SplitChapters = splitChapters,
