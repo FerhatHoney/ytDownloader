@@ -1,4 +1,4 @@
-﻿namespace ytDownloader; // Kendi proje adın
+﻿namespace ytDownloader;
 
 public partial class App : Application
 {
@@ -7,13 +7,15 @@ public partial class App : Application
         InitializeComponent();
     }
 
-    // Uygulama açılırken pencere boyutunu (Genişlik x Yükseklik) ayarlıyoruz
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        var window = new Window(new AppShell());
-        window.Width = 1000;
-        window.Height = 750;
-        window.Title = "Youtube İndirici";
-        return window;
+        return new Window(new AppShell())
+        {
+            Width = 1000,
+            Height = 760,
+            MinimumWidth = 680,
+            MinimumHeight = 600,
+            Title = "YouTube İndirici"
+        };
     }
 }

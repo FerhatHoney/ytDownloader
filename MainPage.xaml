@@ -1,18 +1,19 @@
 ﻿<?xml version="1.0" encoding="utf-8" ?>
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:models="clr-namespace:ytDownloader.Models"
              x:Class="ytDownloader.MainPage"
              BackgroundColor="{DynamicResource BgColor}">
 
     <ContentPage.Resources>
-        <Color x:Key="BgColor">#181818</Color>
-        <Color x:Key="PanelBgColor">#222222</Color>
-        <Color x:Key="CardBgColor">#2A2A2A</Color>
-        <Color x:Key="TextColor">#FFFFFF</Color>
-        <Color x:Key="SubTextColor">#AAAAAA</Color>
-        <Color x:Key="AccentColor">#E50914</Color>
-        <Color x:Key="EntryBgColor">#333333</Color>
-        <Color x:Key="BorderColor">#3D3D3D</Color>
+        <Color x:Key="BgColor">#18181B</Color>
+        <Color x:Key="PanelBgColor">#27272A</Color>
+        <Color x:Key="CardBgColor">#3F3F46</Color>
+        <Color x:Key="TextColor">#F9FAFB</Color>
+        <Color x:Key="SubTextColor">#A1A1AA</Color>
+        <Color x:Key="AccentColor">#EF4444</Color>
+        <Color x:Key="EntryBgColor">#3F3F46</Color>
+        <Color x:Key="BorderColor">#52525B</Color>
     </ContentPage.Resources>
 
     <ScrollView>
@@ -28,11 +29,11 @@
                         <Label Text="▶" FontSize="18" TextColor="White" FontAttributes="Bold" HorizontalOptions="Center" VerticalOptions="Center"/>
                     </Border>
                     <VerticalStackLayout VerticalOptions="Center" Spacing="-2">
-                        <Label Text="Youtube İndirici" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource TextColor}" />
+                        <Label Text="YouTube İndirici" FontSize="18" FontAttributes="Bold" TextColor="{DynamicResource TextColor}" />
                         <Label Text="UI Pro | Çoklu Motor" FontSize="11" TextColor="{DynamicResource AccentColor}" FontAttributes="Bold" />
                     </VerticalStackLayout>
                 </HorizontalStackLayout>
-                <Button Grid.Column="1" Text="⚙️ Ayarlar" BackgroundColor="{DynamicResource PanelBgColor}" TextColor="{DynamicResource TextColor}" CornerRadius="8" Clicked="OnSettingsClicked" Padding="12,0" HeightRequest="36" FontAttributes="Bold" BorderColor="{DynamicResource BorderColor}" BorderWidth="1" FontSize="12"/>
+                <Button x:Name="SettingsBtn" Grid.Column="1" Text="⚙️ Ayarlar" BackgroundColor="{DynamicResource PanelBgColor}" TextColor="{DynamicResource TextColor}" CornerRadius="8" Clicked="OnSettingsClicked" Padding="12,0" HeightRequest="36" FontAttributes="Bold" BorderColor="{DynamicResource BorderColor}" BorderWidth="1" FontSize="12"/>
             </Grid>
 
             <!-- AYARLAR KARTI -->
@@ -58,20 +59,24 @@
                                 <Label Text="İndirme Bitince Klasörü Aç" TextColor="{DynamicResource SubTextColor}" FontSize="12" VerticalOptions="Center"/>
                                 <Switch x:Name="AutoOpenFolderSwitch" Grid.Column="1" Scale="0.75" OnColor="{DynamicResource AccentColor}" />
                             </Grid>
+                            <Grid ColumnDefinitions="*, Auto">
+                                <Label Text="Sponsorlu Bölümleri Atla (SponsorBlock)" TextColor="{DynamicResource SubTextColor}" FontSize="12" VerticalOptions="Center"/>
+                                <Switch x:Name="SponsorBlockSwitch" Grid.Column="1" Scale="0.75" OnColor="{DynamicResource AccentColor}" />
+                            </Grid>
                             <VerticalStackLayout Spacing="0" Margin="0,5,0,0">
-                                <Label Text="🎞️ Video Kodeki (MP4 İşleyici)" TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold"/>
+                                <Label Text="🎞️ Video Kodeki" TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold"/>
                                 <Picker x:Name="CodecPicker" FontSize="11" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" SelectedIndexChanged="OnCodecChanged">
                                     <Picker.Items>
                                         <x:String>Otomatik (En İyisi)</x:String>
-                                        <x:String>H.264 (Geniş Uyum / WMP)</x:String>
-                                        <x:String>VP9 (Modern 4K Uyumlu)</x:String>
+                                        <x:String>H.264 (Geniş Uyum / MP4)</x:String>
+                                        <x:String>VP9 (Modern 4K / MKV)</x:String>
                                         <x:String>AV1 (Yeni Nesil / Düşük Boyut)</x:String>
                                     </Picker.Items>
                                 </Picker>
                             </VerticalStackLayout>
                         </VerticalStackLayout>
 
-                        <Grid Grid.Column="1" ColumnDefinitions="*, *" RowDefinitions="Auto, Auto" ColumnSpacing="10" RowSpacing="5">
+                        <Grid Grid.Column="1" ColumnDefinitions="*, *" RowDefinitions="Auto, Auto" ColumnSpacing="10" RowSpacing="8">
                             <VerticalStackLayout Spacing="0">
                                 <Label Text="🎨 Tema" TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold" />
                                 <Picker x:Name="ThemePicker" FontSize="12" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" SelectedIndexChanged="OnThemeOrColorChanged">
@@ -133,11 +138,11 @@
                     <RoundRectangle CornerRadius="10" />
                 </Border.StrokeShape>
                 <Grid ColumnDefinitions="*, Auto, Auto" ColumnSpacing="8">
-                    <Entry x:Name="UrlEntry" Placeholder="🔗 YoutTube linkini buraya yapıştırın..." 
-                           BackgroundColor="Transparent" TextColor="{DynamicResource TextColor}" PlaceholderColor="#888888" HeightRequest="40" FontSize="13" Margin="5,0,0,0"/>
-                    <Button Grid.Column="1" Text="📋" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" 
+                    <Entry x:Name="UrlEntry" Placeholder="🔗 YouTube linkini buraya yapıştırın..."
+                           BackgroundColor="Transparent" TextColor="{DynamicResource TextColor}" PlaceholderColor="#888888" HeightRequest="40" FontSize="13" Margin="5,0,0,0" Completed="OnFetchInfoClicked"/>
+                    <Button x:Name="PasteBtn" Grid.Column="1" Text="📋" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}"
                             WidthRequest="40" HeightRequest="40" CornerRadius="8" Clicked="OnPasteClicked" ToolTipProperties.Text="Panodan Yapıştır" FontSize="14"/>
-                    <Button x:Name="FetchInfoBtn" Grid.Column="2" Text="BUL" BackgroundColor="{DynamicResource AccentColor}" TextColor="White" 
+                    <Button x:Name="FetchInfoBtn" Grid.Column="2" Text="BUL" BackgroundColor="{DynamicResource AccentColor}" TextColor="White"
                             FontAttributes="Bold" WidthRequest="75" HeightRequest="40" CornerRadius="8" Clicked="OnFetchInfoClicked" FontSize="13" />
                 </Grid>
             </Border>
@@ -174,7 +179,6 @@
                             <Label Text="(Önizlemek için kapağa tıklayın)" TextColor="{DynamicResource SubTextColor}" FontSize="10" VerticalOptions="Center" FontAttributes="Italic"/>
                         </HorizontalStackLayout>
 
-                        <!-- TEKLİ VİDEO İÇİN FORMAT VE ALTYAZI BUTONLARI -->
                         <HorizontalStackLayout x:Name="SingleVideoExtrasPanel" Spacing="8" Margin="0,5,0,0" IsVisible="False">
                             <Button x:Name="SingleSubtitleBtn" Text="💬 Altyazı" FontSize="10" BackgroundColor="{DynamicResource PanelBgColor}" TextColor="{DynamicResource TextColor}" Padding="8,0" HeightRequest="26" CornerRadius="4" Clicked="OnFetchSubtitleClicked"/>
                             <Button x:Name="SingleFormatBtn" Text="⚙️ Özel Format" FontSize="10" BackgroundColor="{DynamicResource PanelBgColor}" TextColor="{DynamicResource TextColor}" Padding="8,0" HeightRequest="26" CornerRadius="4" Clicked="OnFetchItemFormatClicked"/>
@@ -190,7 +194,6 @@
                     <RoundRectangle CornerRadius="10"/>
                 </Border.StrokeShape>
                 <VerticalStackLayout Spacing="8">
-                    <!-- Başlık ve Kapatma Butonu -->
                     <Grid ColumnDefinitions="*, Auto">
                         <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
                             <Label Text="📑 Oynatma Listesi" TextColor="{DynamicResource TextColor}" FontSize="13" FontAttributes="Bold" VerticalOptions="Center"/>
@@ -202,16 +205,16 @@
                     <VerticalStackLayout x:Name="PlaylistContentContainer" Spacing="8">
                         <HorizontalStackLayout Spacing="5">
                             <CheckBox x:Name="SelectAllCheckBox" IsChecked="True" CheckedChanged="OnSelectAllChanged" Color="{DynamicResource AccentColor}" Scale="0.75"/>
-                            <Label Text="Tümünü Seç / (Her videoyu farklı MP3/MP4 seçebilirsiniz)" TextColor="{DynamicResource SubTextColor}" VerticalOptions="Center" FontSize="11"/>
+                            <Label Text="Tümünü Seç (Her video için ayrı MP3/MP4, altyazı veya format seçebilirsiniz)" TextColor="{DynamicResource SubTextColor}" VerticalOptions="Center" FontSize="11"/>
                         </HorizontalStackLayout>
 
                         <Border Stroke="{DynamicResource BorderColor}" StrokeThickness="1" BackgroundColor="{DynamicResource EntryBgColor}" HeightRequest="250">
                             <Border.StrokeShape>
                                 <RoundRectangle CornerRadius="6"/>
                             </Border.StrokeShape>
-                            <CollectionView x:Name="PlaylistCollectionView">
+                            <CollectionView x:Name="PlaylistCollectionView" SelectionMode="None">
                                 <CollectionView.ItemTemplate>
-                                    <DataTemplate>
+                                    <DataTemplate x:DataType="models:PlaylistItem">
                                         <Grid ColumnDefinitions="Auto, Auto, *, Auto, Auto, Auto" Padding="5,8" ColumnSpacing="8">
                                             <CheckBox IsChecked="{Binding IsSelected}" Color="{DynamicResource AccentColor}" VerticalOptions="Center" Scale="0.75"/>
 
@@ -227,9 +230,9 @@
                                                 <Label Text="{Binding StatusText}" TextColor="{DynamicResource AccentColor}" FontSize="9" FontAttributes="Bold" />
                                             </VerticalStackLayout>
 
-                                            <Button Grid.Column="3" Text="{Binding ModeIcon}" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="40" CornerRadius="4" VerticalOptions="Center" Clicked="OnToggleItemModeClicked" BindingContext="{Binding .}" ToolTipProperties.Text="İndirme Türünü Değiştir"/>
-                                            <Button Grid.Column="4" Text="💬" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="30" CornerRadius="4" VerticalOptions="Center" Clicked="OnFetchSubtitleClicked" BindingContext="{Binding .}" ToolTipProperties.Text="Altyazı Seç"/>
-                                            <Button Grid.Column="5" Text="⚙️" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="30" CornerRadius="4" VerticalOptions="Center" Clicked="OnFetchItemFormatClicked" BindingContext="{Binding .}" ToolTipProperties.Text="Video Formatı Seç"/>
+                                            <Button Grid.Column="3" Text="{Binding ModeIcon}" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="40" CornerRadius="4" VerticalOptions="Center" Clicked="OnToggleItemModeClicked" ToolTipProperties.Text="İndirme Türünü Değiştir"/>
+                                            <Button Grid.Column="4" Text="💬" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="30" CornerRadius="4" VerticalOptions="Center" Clicked="OnFetchSubtitleClicked" ToolTipProperties.Text="Altyazı Seç"/>
+                                            <Button Grid.Column="5" Text="⚙️" FontSize="11" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" Padding="5,0" HeightRequest="28" WidthRequest="30" CornerRadius="4" VerticalOptions="Center" Clicked="OnFetchItemFormatClicked" ToolTipProperties.Text="Video Formatı Seç"/>
                                         </Grid>
                                     </DataTemplate>
                                 </CollectionView.ItemTemplate>
@@ -239,74 +242,64 @@
                 </VerticalStackLayout>
             </Border>
 
-            <!-- BİRLEŞİK KOMPAKT KONTROL PANELİ (DİNAMİK KİLİTLENEBİLİR) -->
+            <!-- FORMAT VE KALİTE PANELİ -->
             <Border x:Name="FormatQualityPanel" BackgroundColor="{DynamicResource PanelBgColor}" Stroke="{DynamicResource BorderColor}" StrokeThickness="1" Padding="12">
                 <Border.StrokeShape>
                     <RoundRectangle CornerRadius="10" />
                 </Border.StrokeShape>
-                <VerticalStackLayout Spacing="10">
-
-                    <Grid ColumnDefinitions="Auto, *" ColumnSpacing="10" VerticalOptions="Center">
-                        <Border BackgroundColor="{DynamicResource EntryBgColor}" Stroke="{DynamicResource BorderColor}" StrokeThickness="1">
-                            <Border.StrokeShape>
-                                <RoundRectangle CornerRadius="6"/>
-                            </Border.StrokeShape>
-                            <HorizontalStackLayout Spacing="2" Padding="5,0">
-                                <RadioButton x:Name="RadioMp3" Content="🎵 Genel MP3" IsChecked="True" TextColor="{DynamicResource TextColor}" FontSize="12" CheckedChanged="OnFormatChanged" VerticalOptions="Center"/>
-                                <RadioButton x:Name="RadioMp4" Content="🎬 Genel MP4" TextColor="{DynamicResource TextColor}" FontSize="12" CheckedChanged="OnFormatChanged" VerticalOptions="Center"/>
-                            </HorizontalStackLayout>
-                        </Border>
-                        <Picker x:Name="QualityPicker" Grid.Column="1" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="12" HorizontalOptions="Fill" HeightRequest="42"/>
-                    </Grid>
-                </VerticalStackLayout>
+                <Grid ColumnDefinitions="Auto, *" ColumnSpacing="10" VerticalOptions="Center">
+                    <Border BackgroundColor="{DynamicResource EntryBgColor}" Stroke="{DynamicResource BorderColor}" StrokeThickness="1">
+                        <Border.StrokeShape>
+                            <RoundRectangle CornerRadius="6"/>
+                        </Border.StrokeShape>
+                        <HorizontalStackLayout Spacing="2" Padding="5,0">
+                            <RadioButton x:Name="RadioMp3" GroupName="DownloadFormat" Content="🎵 Genel MP3" IsChecked="True" TextColor="{DynamicResource TextColor}" FontSize="12" CheckedChanged="OnFormatChanged" VerticalOptions="Center"/>
+                            <RadioButton x:Name="RadioMp4" GroupName="DownloadFormat" Content="🎬 Genel MP4" TextColor="{DynamicResource TextColor}" FontSize="12" CheckedChanged="OnFormatChanged" VerticalOptions="Center"/>
+                        </HorizontalStackLayout>
+                    </Border>
+                    <Picker x:Name="QualityPicker" Grid.Column="1" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" FontSize="12" HorizontalOptions="Fill" HeightRequest="42"/>
+                </Grid>
             </Border>
 
-
-
-            <Border x:Name="FoolderPlacePanel" BackgroundColor="{DynamicResource PanelBgColor}" Stroke="{DynamicResource BorderColor}" StrokeThickness="1" Padding="12">
+            <!-- KONUM PANELİ -->
+            <Border x:Name="FolderPlacePanel" BackgroundColor="{DynamicResource PanelBgColor}" Stroke="{DynamicResource BorderColor}" StrokeThickness="1" Padding="12">
                 <Border.StrokeShape>
                     <RoundRectangle CornerRadius="10" />
                 </Border.StrokeShape>
-                <VerticalStackLayout Spacing="10">
-                    <Grid ColumnDefinitions="Auto, *, Auto, Auto" ColumnSpacing="6" VerticalOptions="Center">
-                        <Label Text="💾 Konum:" TextColor="{DynamicResource TextColor}" FontSize="12" FontAttributes="Bold" VerticalOptions="Center" />
-                        <Entry x:Name="FolderEntry" Grid.Column="1" IsReadOnly="True" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource SubTextColor}" FontSize="11" HeightRequest="36" />
-                        <Button Grid.Column="2" Text="📂 Seç" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" CornerRadius="6" HeightRequest="36" Clicked="OnSelectFolderClicked" FontSize="11" Padding="10,0"/>
-                        <Button Grid.Column="3" Text="Aç" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" CornerRadius="6" HeightRequest="36" Clicked="OnOpenFolderClicked" FontSize="11" Padding="10,0"/>
-                    </Grid>
-
-                </VerticalStackLayout>
+                <Grid ColumnDefinitions="Auto, *, Auto, Auto" ColumnSpacing="6" VerticalOptions="Center">
+                    <Label Text="💾 Konum:" TextColor="{DynamicResource TextColor}" FontSize="12" FontAttributes="Bold" VerticalOptions="Center" />
+                    <Entry x:Name="FolderEntry" Grid.Column="1" IsReadOnly="True" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource SubTextColor}" FontSize="11" HeightRequest="36" />
+                    <Button x:Name="SelectFolderBtn" Grid.Column="2" Text="📂 Seç" BackgroundColor="{DynamicResource BorderColor}" TextColor="{DynamicResource TextColor}" CornerRadius="6" HeightRequest="36" Clicked="OnSelectFolderClicked" FontSize="11" Padding="10,0"/>
+                    <Button Grid.Column="3" Text="Aç" BackgroundColor="{DynamicResource EntryBgColor}" TextColor="{DynamicResource TextColor}" CornerRadius="6" HeightRequest="36" Clicked="OnOpenFolderClicked" FontSize="11" Padding="10,0"/>
+                </Grid>
             </Border>
-
 
             <!-- BAŞLAT VE İPTAL BUTONLARI -->
             <Grid ColumnDefinitions="*, Auto" ColumnSpacing="10" Margin="0,2,0,0">
-                <Button x:Name="DownloadBtn" Text="🚀 İNDİRMEYİ BAŞLAT" BackgroundColor="{DynamicResource AccentColor}" TextColor="White" 
+                <Button x:Name="DownloadBtn" Text="🚀 İNDİRMEYİ BAŞLAT" BackgroundColor="{DynamicResource AccentColor}" TextColor="White"
                         FontSize="15" FontAttributes="Bold" HeightRequest="45" CornerRadius="8" Clicked="OnDownloadClicked">
                     <Button.Shadow>
                         <Shadow Brush="{DynamicResource AccentColor}" Offset="0,3" Radius="8" Opacity="0.4" />
                     </Button.Shadow>
                 </Button>
-                <Button x:Name="CancelBtn" Grid.Column="1" Text="✖ İptal Et" BackgroundColor="#444444" TextColor="White" 
+                <Button x:Name="CancelBtn" Grid.Column="1" Text="✖ İptal Et" BackgroundColor="#444444" TextColor="White"
                         FontSize="13" FontAttributes="Bold" HeightRequest="45" CornerRadius="8" Clicked="OnCancelClicked" IsVisible="False" Padding="15,0" />
             </Grid>
 
-            <!-- İNDİRME İZLEME PANELİ (YENİ TOPLAM SAYACA SAHİP) -->
+            <!-- İNDİRME İZLEME PANELİ -->
             <Border x:Name="ProgressContainer" IsVisible="False" BackgroundColor="{DynamicResource CardBgColor}" Stroke="{DynamicResource AccentColor}" StrokeThickness="1" Padding="15">
                 <Border.StrokeShape>
                     <RoundRectangle CornerRadius="10" />
                 </Border.StrokeShape>
                 <VerticalStackLayout Spacing="8">
-                    <!-- YENİ: GENEL PLAYLIST İLERLEME SAYACI -->
                     <Label x:Name="TotalProgressText" IsVisible="False" Text="📁 Toplam İlerleme: --" TextColor="{DynamicResource AccentColor}" FontSize="13" FontAttributes="Bold" HorizontalOptions="Center" />
-
-                    <Label x:Name="CurrentFileLabel" Text="Bağlantı Kuruluyor..." TextColor="{DynamicResource TextColor}" FontSize="12" FontAttributes="Bold" MaxLines="1" LineBreakMode="TailTruncation" HorizontalOptions="Center" />
+                    <Label x:Name="CurrentFileLabel" Text="Bağlantı kuruluyor..." TextColor="{DynamicResource TextColor}" FontSize="12" FontAttributes="Bold" MaxLines="1" LineBreakMode="TailTruncation" HorizontalOptions="Center" />
                     <ProgressBar x:Name="DownloadProgressBar" Progress="0" ProgressColor="{DynamicResource AccentColor}" HeightRequest="8" />
                     <Label x:Name="ProgressText" Text="Lütfen bekleyin..." TextColor="{DynamicResource SubTextColor}" FontSize="11" FontAttributes="Bold" HorizontalOptions="Center" />
                 </VerticalStackLayout>
             </Border>
 
-            <Label x:Name="StatusLabel" Text="Sistem hazır..." TextColor="{DynamicResource SubTextColor}" HorizontalOptions="Center" FontSize="10" Margin="0,0,0,5"/>
+            <Label x:Name="StatusLabel" Text="Sistem başlatılıyor..." TextColor="{DynamicResource SubTextColor}" HorizontalOptions="Center" FontSize="10" Margin="0,0,0,5"/>
         </VerticalStackLayout>
     </ScrollView>
 </ContentPage>

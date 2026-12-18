@@ -1,111 +1,46 @@
 ﻿using System.Collections.ObjectModel;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using Microsoft.Maui.Storage;
-
-#if WINDOWS
-using System.Runtime.InteropServices;
-#endif
+using ytDownloader.Models;
+using ytDownloader.Services;
 
 namespace ytDownloader;
 
-public class VideoFormatInfo
-{
-    public string FormatId { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public override string ToString() => DisplayName;
-}
-
-public class PlaylistItem : INotifyPropertyChanged
-{
-    public int Index { get; set; }
-    public string Title { get; set; } = string.Empty;
-    public string Id { get; set; } = string.Empty;
-    public string Url => $"https://www.youtube.com/watch?v={Id}";
-
-    public string Thumbnail => $"https://img.youtube.com/vi/{Id}/hqdefault.jpg";
-
-    private bool _isAudioMode;
-    public bool IsAudioMode
-    {
-        get => _isAudioMode;
-        set { _isAudioMode = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ModeIcon))); }
-    }
-    public string ModeIcon => IsAudioMode ? "🎵" : "🎬";
-
-    public string CustomFormatId { get; set; } = string.Empty;
-    public string CustomFormatName { get; set; } = string.Empty;
-    public string SelectedSubtitle { get; set; } = string.Empty;
-
-    public string StatusText
-    {
-        get
-        {
-            string txt = "";
-            if (!string.IsNullOrEmpty(CustomFormatName)) txt += $"{CustomFormatName} ";
-            if (!string.IsNullOrEmpty(SelectedSubtitle)) txt += $"[Altyazı: {SelectedSubtitle}] ";
-            return txt;
-        }
-    }
-    public void RefreshStatus() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StatusText)));
-
-    private bool _isSelected = true;
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set { if (_isSelected != value) { _isSelected = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected))); } }
-    }
-    public event PropertyChangedEventHandler? PropertyChanged;
-}
-
 public partial class MainPage : ContentPage
 {
-    private readonly string _appDir;
-    private readonly string _ytDlpPath;
+    private readonly YtDlpService _ytDlp;
+    private readonly WindowHelper _windowHelper;
+
+    private readonly ObservableCollection<PlaylistItem> _playlistItems = new();
+
     private string _downloadDir;
-    private string _safeAppDir;
     private string _lastPastedLink = string.Empty;
     private string _currentVideoUrl = string.Empty;
     private string _singleVideoTitle = "Bilinmeyen Başlık";
     private string _currentPlaylistTitle = "Oynatma_Listesi";
+
+    private string _singleCustomFormatId = string.Empty;
+    private string _singleCustomFormatName = string.Empty;
+    private string _singleSelectedSubtitle = string.Empty;
+
     private bool _isInitializing = true;
+    private bool _isSystemReady;
+    private bool _isDownloading;
+    private bool _isFetching;
 
-    private Process? _currentDownloadProcess;
-    private bool _isCancelled = false;
+    private CancellationTokenSource? _downloadCts;
 
-    private string _singleCustomFormatId = "";
-    private string _singleCustomFormatName = "";
-    private string _singleSelectedSubtitle = "";
-
-    private ObservableCollection<PlaylistItem> _playlistItems = new();
-
-#if WINDOWS
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    // YENİ: Uygulamayı zorla öne getiren agresif Windows komutu eklendi!
-    [DllImport("user32.dll")]
-    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-
-    private const int SW_RESTORE = 9;
-#endif
-
-    public MainPage()
+    public MainPage(YtDlpService ytDlp, WindowHelper windowHelper)
     {
         InitializeComponent();
 
-        _appDir = AppDomain.CurrentDomain.BaseDirectory;
-        _safeAppDir = _appDir.TrimEnd('\\');
-        _ytDlpPath = Path.Combine(_safeAppDir, "yt-dlp.exe");
+        _ytDlp = ytDlp;
+        _windowHelper = windowHelper;
 
-        string defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "ytDownloader_İndirilenler");
+        PlaylistCollectionView.ItemsSource = _playlistItems;
+
+        string defaultDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "ytDownloader_Indirilenler");
+
         _downloadDir = Preferences.Default.Get("DownloadDir", defaultDir);
         if (!Directory.Exists(_downloadDir)) Directory.CreateDirectory(_downloadDir);
         FolderEntry.Text = _downloadDir;
@@ -113,25 +48,57 @@ public partial class MainPage : ContentPage
         AutoPasteSwitch.IsToggled = Preferences.Default.Get("AutoPaste", true);
         BringToFrontSwitch.IsToggled = Preferences.Default.Get("BringToFront", true);
         AutoOpenFolderSwitch.IsToggled = Preferences.Default.Get("AutoOpenFolder", false);
+        SponsorBlockSwitch.IsToggled = Preferences.Default.Get("UseSponsorBlock", false);
 
-        AutoPasteSwitch.Toggled += (s, e) => Preferences.Default.Set("AutoPaste", e.Value);
-        BringToFrontSwitch.Toggled += (s, e) => Preferences.Default.Set("BringToFront", e.Value);
-        AutoOpenFolderSwitch.Toggled += (s, e) => Preferences.Default.Set("AutoOpenFolder", e.Value);
+        AutoPasteSwitch.Toggled += (_, e) => Preferences.Default.Set("AutoPaste", e.Value);
+        BringToFrontSwitch.Toggled += (_, e) => Preferences.Default.Set("BringToFront", e.Value);
+        AutoOpenFolderSwitch.Toggled += (_, e) => Preferences.Default.Set("AutoOpenFolder", e.Value);
+        SponsorBlockSwitch.Toggled += (_, e) => Preferences.Default.Set("UseSponsorBlock", e.Value);
 
-        ThemePicker.SelectedIndex = Preferences.Default.Get("AppTheme", 1);
-        ColorPicker.SelectedIndex = Preferences.Default.Get("AppColor", 0);
-        DefaultAudioPicker.SelectedIndex = Preferences.Default.Get("DefaultAudio", 0);
-        DefaultVideoPicker.SelectedIndex = Preferences.Default.Get("DefaultVideo", 0);
-        CodecPicker.SelectedIndex = Preferences.Default.Get("DefaultCodec", 0);
+        ThemePicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("AppTheme", 1), 0, 3);
+        ColorPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("AppColor", 0), 0, 7);
+        DefaultAudioPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultAudio", 0), 0, 2);
+        DefaultVideoPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultVideo", 0), 0, 5);
+        CodecPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultCodec", 0), 0, 3);
 
         ApplyThemeAndColor();
-
         _isInitializing = false;
         LoadQualityOptions(true);
-        _ = InitializeSystemAsync();
 
-        Clipboard.Default.ClipboardContentChanged += OnClipboardContentChanged;
-        _ = CheckClipboardOnStartupAsync();
+        _ = InitializeSystemAndClipboardAsync();
+    }
+
+    private async Task InitializeSystemAndClipboardAsync()
+    {
+        DownloadBtn.IsEnabled = false;
+        FetchInfoBtn.IsEnabled = false;
+        PasteBtn.IsEnabled = false;
+
+        try
+        {
+            var statusReporter = new Progress<string>(msg => StatusLabel.Text = msg);
+            var (ready, message) = await _ytDlp.EnsureReadyAsync(statusReporter);
+
+            StatusLabel.Text = message;
+            _isSystemReady = ready;
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = $"Başlatma hatası: {ex.Message}";
+            _isSystemReady = _ytDlp.IsYtDlpAvailable;
+        }
+        finally
+        {
+            DownloadBtn.IsEnabled = _isSystemReady;
+            FetchInfoBtn.IsEnabled = _isSystemReady;
+            PasteBtn.IsEnabled = _isSystemReady;
+        }
+
+        if (_isSystemReady)
+        {
+            Clipboard.Default.ClipboardContentChanged += OnClipboardContentChanged;
+            await CheckClipboardAsync();
+        }
     }
 
     private void OnThemeOrColorChanged(object? sender, EventArgs e)
@@ -152,7 +119,7 @@ public partial class MainPage : ContentPage
     {
         switch (ThemePicker.SelectedIndex)
         {
-            case 0:
+            case 0: // Açık
                 Resources["BgColor"] = Color.FromArgb("#F3F4F6");
                 Resources["PanelBgColor"] = Color.FromArgb("#FFFFFF");
                 Resources["CardBgColor"] = Color.FromArgb("#F9FAFB");
@@ -161,7 +128,7 @@ public partial class MainPage : ContentPage
                 Resources["EntryBgColor"] = Color.FromArgb("#E5E7EB");
                 Resources["BorderColor"] = Color.FromArgb("#D1D5DB");
                 break;
-            case 2:
+            case 2: // OLED
                 Resources["BgColor"] = Color.FromArgb("#000000");
                 Resources["PanelBgColor"] = Color.FromArgb("#0A0A0A");
                 Resources["CardBgColor"] = Color.FromArgb("#111111");
@@ -170,7 +137,7 @@ public partial class MainPage : ContentPage
                 Resources["EntryBgColor"] = Color.FromArgb("#1A1A1A");
                 Resources["BorderColor"] = Color.FromArgb("#262626");
                 break;
-            case 3:
+            case 3: // Matrix
                 Resources["BgColor"] = Color.FromArgb("#0D0D0D");
                 Resources["PanelBgColor"] = Color.FromArgb("#121212");
                 Resources["CardBgColor"] = Color.FromArgb("#1A1A1A");
@@ -179,7 +146,7 @@ public partial class MainPage : ContentPage
                 Resources["EntryBgColor"] = Color.FromArgb("#1A1A1A");
                 Resources["BorderColor"] = Color.FromArgb("#008F11");
                 break;
-            default:
+            default: // Koyu
                 Resources["BgColor"] = Color.FromArgb("#18181B");
                 Resources["PanelBgColor"] = Color.FromArgb("#27272A");
                 Resources["CardBgColor"] = Color.FromArgb("#3F3F46");
@@ -201,11 +168,15 @@ public partial class MainPage : ContentPage
             7 => "#EAB308",
             _ => "#EF4444"
         };
-        if (ThemePicker.SelectedIndex == 3 && ColorPicker.SelectedIndex == 0) accentHex = "#00FF41";
+
+        if (ThemePicker.SelectedIndex == 3 && ColorPicker.SelectedIndex == 0)
+            accentHex = "#00FF41";
+
         Resources["AccentColor"] = Color.FromArgb(accentHex);
     }
 
-    private void OnSettingsClicked(object? sender, EventArgs e) => SettingsPanel.IsVisible = !SettingsPanel.IsVisible;
+    private void OnSettingsClicked(object? sender, EventArgs e) =>
+        SettingsPanel.IsVisible = !SettingsPanel.IsVisible;
 
     private void OnTogglePlaylistClicked(object? sender, EventArgs e)
     {
@@ -218,20 +189,27 @@ public partial class MainPage : ContentPage
         if (_isInitializing) return;
         Preferences.Default.Set("DefaultAudio", DefaultAudioPicker.SelectedIndex);
         Preferences.Default.Set("DefaultVideo", DefaultVideoPicker.SelectedIndex);
-        LoadQualityOptions(RadioMp3?.IsChecked ?? true);
+        LoadQualityOptions(RadioMp3.IsChecked);
     }
 
     private void OnFormatChanged(object? sender, CheckedChangedEventArgs e)
     {
-        if (QualityPicker != null) LoadQualityOptions(RadioMp3?.IsChecked ?? true);
+        // RadioButton geçişinde yalnızca seçilen (true) olayını işle
+        if (!e.Value || _isInitializing) return;
 
-        bool isMp3 = RadioMp3?.IsChecked ?? true;
-        foreach (var item in _playlistItems) item.IsAudioMode = isMp3;
+        bool isMp3 = RadioMp3.IsChecked;
+        LoadQualityOptions(isMp3);
+
+        // Özel format atanmış öğelerin tercihini bozmadan diğerlerini güncelle
+        foreach (var item in _playlistItems)
+        {
+            if (string.IsNullOrEmpty(item.CustomFormatId))
+                item.IsAudioMode = isMp3;
+        }
     }
 
     private void LoadQualityOptions(bool isMp3)
     {
-        if (QualityPicker == null) return;
         QualityPicker.Items.Clear();
 
         if (isMp3)
@@ -239,7 +217,7 @@ public partial class MainPage : ContentPage
             QualityPicker.Items.Add("320 Kbps");
             QualityPicker.Items.Add("192 Kbps");
             QualityPicker.Items.Add("128 Kbps");
-            QualityPicker.SelectedIndex = Preferences.Default.Get("DefaultAudio", 0);
+            QualityPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultAudio", 0), 0, 2);
         }
         else
         {
@@ -249,585 +227,408 @@ public partial class MainPage : ContentPage
             QualityPicker.Items.Add("1080p (FHD)");
             QualityPicker.Items.Add("720p (HD)");
             QualityPicker.Items.Add("480p (SD)");
-            QualityPicker.SelectedIndex = Preferences.Default.Get("DefaultVideo", 0);
+            QualityPicker.SelectedIndex = Math.Clamp(Preferences.Default.Get("DefaultVideo", 0), 0, 5);
         }
     }
 
     private async void OnPasteClicked(object? sender, EventArgs e)
     {
-        if (Clipboard.Default.HasText)
-        {
-            string? text = await Clipboard.Default.GetTextAsync();
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                UrlEntry.Text = text.Trim();
-                await FetchVideoInfoAsync(text.Trim());
-            }
-        }
+        if (_isDownloading || _isFetching || !Clipboard.Default.HasText) return;
+
+        string? text = await Clipboard.Default.GetTextAsync();
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        UrlEntry.Text = text.Trim();
+        await FetchVideoInfoAsync(text.Trim());
     }
 
     private async void OnThumbnailTapped(object? sender, TappedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(_currentVideoUrl)) await Launcher.Default.OpenAsync(_currentVideoUrl);
+        if (_ytDlp.TryValidateYouTubeUrl(_currentVideoUrl, out string validUrl))
+            await Launcher.Default.OpenAsync(validUrl);
     }
 
     private void OnSelectAllChanged(object? sender, CheckedChangedEventArgs e)
     {
-        bool isChecked = e.Value;
-        foreach (var item in _playlistItems) item.IsSelected = isChecked;
+        foreach (var item in _playlistItems)
+            item.IsSelected = e.Value;
     }
 
     private void OnToggleItemModeClicked(object? sender, EventArgs e)
     {
-        if (sender is Button btn && btn.BindingContext is PlaylistItem item)
-        {
+        if (_isDownloading) return;
+        if (sender is Button { BindingContext: PlaylistItem item })
             item.IsAudioMode = !item.IsAudioMode;
-        }
-    }
-
-    private async Task CheckClipboardOnStartupAsync()
-    {
-        if (Clipboard.Default.HasText)
-        {
-            string? text = await Clipboard.Default.GetTextAsync();
-            ProcessClipboardText(text);
-        }
     }
 
     private async void OnClipboardContentChanged(object? sender, EventArgs e)
     {
-        if (Clipboard.Default.HasText)
-        {
-            await Task.Delay(100);
-            string? text = await Clipboard.Default.GetTextAsync();
-            ProcessClipboardText(text);
-        }
+        if (_isDownloading || _isFetching) return;
+        await Task.Delay(120);
+        await CheckClipboardAsync();
     }
 
-    private void ProcessClipboardText(string? text)
+    private async Task CheckClipboardAsync()
     {
         if (!Preferences.Default.Get("AutoPaste", true)) return;
-        if (string.IsNullOrWhiteSpace(text)) return;
+        if (!Clipboard.Default.HasText) return;
 
-        text = text.Trim();
-        string ytRegex = @"^(https?://)?(www\.|m\.)?(youtube\.com|youtu\.be)/.+$";
+        string? text = await Clipboard.Default.GetTextAsync();
+        if (!_ytDlp.TryValidateYouTubeUrl(text, out string normalizedUrl)) return;
 
-        if (Regex.IsMatch(text, ytRegex, RegexOptions.IgnoreCase))
+        if (normalizedUrl == _lastPastedLink) return;
+        _lastPastedLink = normalizedUrl;
+
+        await MainThread.InvokeOnMainThreadAsync(async () =>
         {
-            if (text == _lastPastedLink) return;
-            _lastPastedLink = text; // Sonsuz döngüyü önler
+            if (_isDownloading || _isFetching) return;
 
-            MainThread.BeginInvokeOnMainThread(async () =>
-            {
-                if (Preferences.Default.Get("BringToFront", true))
-                {
-#if WINDOWS
-                    // YENİLİK: Uygulamayı bulma motoru güçlendirildi ve doğrudan sayfaya bağlandı
-                    var platformWindow = this.Window?.Handler?.PlatformView as Microsoft.UI.Xaml.Window
-                                      ?? Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
+            if (Preferences.Default.Get("BringToFront", true))
+                _windowHelper.BringToFront(Window);
 
-                    if (platformWindow != null)
-                    {
-                        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(platformWindow);
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
-                        SwitchToThisWindow(hwnd, true); // Görev çubuğundan zorla yukarı çeker!
-                    }
-#endif
-                }
-                UrlEntry.Text = text;
-                await FetchVideoInfoAsync(text);
-            });
-        }
-    }
-
-    private async Task InitializeSystemAsync()
-    {
-        try
-        {
-            DownloadBtn.IsEnabled = false;
-            FetchInfoBtn.IsEnabled = false;
-
-            if (!File.Exists(_ytDlpPath))
-            {
-                StatusLabel.Text = "yt-dlp bulunamadı, indiriliyor...";
-                using var client = new HttpClient();
-                var bytes = await client.GetByteArrayAsync("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe");
-                await File.WriteAllBytesAsync(_ytDlpPath, bytes);
-            }
-
-            StatusLabel.Text = "Sistem güncelleniyor...";
-
-#if WINDOWS
-            var processInfo = new ProcessStartInfo
-            {
-                FileName = _ytDlpPath,
-                Arguments = "-U",
-                CreateNoWindow = true,
-                UseShellExecute = false
-            };
-            using var process = Process.Start(processInfo);
-            if (process != null) await process.WaitForExitAsync();
-#endif
-            StatusLabel.Text = "Sistem hazır! Sürüm güncel.";
-            DownloadBtn.IsEnabled = true;
-            FetchInfoBtn.IsEnabled = true;
-        }
-        catch (Exception ex)
-        {
-            StatusLabel.Text = $"Hata: {ex.Message}";
-        }
+            UrlEntry.Text = normalizedUrl;
+            await FetchVideoInfoAsync(normalizedUrl);
+        });
     }
 
     private async void OnSelectFolderClicked(object? sender, EventArgs e)
     {
-#if WINDOWS
-        var folderPicker = new Windows.Storage.Pickers.FolderPicker();
-        folderPicker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads;
-        folderPicker.FileTypeFilter.Add("*");
+        string? selectedPath = await _windowHelper.PickFolderAsync(Window);
+        if (string.IsNullOrWhiteSpace(selectedPath)) return;
 
-        var window = App.Current?.Windows?.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
-        if (window != null)
-        {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-            WinRT.Interop.InitializeWithWindow.Initialize(folderPicker, hwnd);
-        }
-
-        var result = await folderPicker.PickSingleFolderAsync();
-        if (result != null)
-        {
-            _downloadDir = result.Path;
-            FolderEntry.Text = _downloadDir;
-            Preferences.Default.Set("DownloadDir", _downloadDir);
-        }
-#else
-        await Task.CompletedTask;
-#endif
+        _downloadDir = selectedPath;
+        FolderEntry.Text = _downloadDir;
+        Preferences.Default.Set("DownloadDir", _downloadDir);
     }
 
-    private void OnOpenFolderClicked(object? sender, EventArgs e)
-    {
-#if WINDOWS
-        if (Directory.Exists(_downloadDir)) Process.Start("explorer.exe", _downloadDir);
-#endif
-    }
+    private void OnOpenFolderClicked(object? sender, EventArgs e) =>
+        _windowHelper.OpenFolder(_downloadDir);
 
     private async void OnFetchInfoClicked(object? sender, EventArgs e)
     {
+        if (_isDownloading || _isFetching) return;
+
         string link = UrlEntry.Text?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(link)) return;
+
         _lastPastedLink = link;
         await FetchVideoInfoAsync(link);
     }
 
-    private async Task FetchVideoInfoAsync(string link)
+    private async Task FetchVideoInfoAsync(string rawLink)
     {
+        if (!_ytDlp.TryValidateYouTubeUrl(rawLink, out string normalizedUrl))
+        {
+            await DisplayAlert("Geçersiz Bağlantı", "Lütfen geçerli bir YouTube bağlantısı girin.", "Tamam");
+            return;
+        }
+
+        bool fetchAsPlaylist = false;
+        var kind = _ytDlp.AnalyzeUrlKind(normalizedUrl);
+
+        if (kind == YouTubeUrlKind.PurePlaylist)
+        {
+            fetchAsPlaylist = true;
+        }
+        else if (kind == YouTubeUrlKind.VideoInPlaylist)
+        {
+            fetchAsPlaylist = await DisplayAlert(
+                "Oynatma Listesi Algılandı",
+                "Bu bağlantı bir oynatma listesine ait. Tüm listeyi mi yoksa sadece bu videoyu mu getirelim?",
+                "Tüm Liste",
+                "Sadece Bu Video");
+        }
+
+        _isFetching = true;
         FetchInfoBtn.IsEnabled = false;
+        PasteBtn.IsEnabled = false;
         FetchInfoBtn.Text = "...";
 
-        _currentVideoUrl = link;
-        bool isPlaylist = link.Contains("list=");
+        _currentVideoUrl = normalizedUrl;
+        _singleCustomFormatId = string.Empty;
+        _singleCustomFormatName = string.Empty;
+        _singleSelectedSubtitle = string.Empty;
 
-        _singleCustomFormatId = "";
-        _singleCustomFormatName = "";
-        _singleSelectedSubtitle = "";
+        PlaylistSelectionBorder.IsVisible = false;
+        SingleVideoExtrasPanel.IsVisible = false;
+        SingleStatusLabel.Text = string.Empty;
+        FormatQualityPanel.IsEnabled = true;
+        FormatQualityPanel.Opacity = 1.0;
+        TotalProgressText.IsVisible = false;
+        StatusLabel.Text = fetchAsPlaylist ? "Oynatma listesi taranıyor..." : "Video bilgileri alınıyor...";
 
-        MainThread.BeginInvokeOnMainThread(() =>
+        try
         {
-            PlaylistSelectionBorder.IsVisible = false;
-            SingleVideoExtrasPanel.IsVisible = false;
-            SingleStatusLabel.Text = "";
-            PlaylistCountLabel.Text = "Taranıyor...";
-
-            FormatQualityPanel.IsEnabled = true;
-            FormatQualityPanel.Opacity = 1.0;
-            TotalProgressText.IsVisible = false;
-        });
-
-        await Task.Run(() =>
-        {
-#if WINDOWS
-            try
+            if (fetchAsPlaylist)
             {
-                string arguments = isPlaylist
-                    ? $"--dump-json --flat-playlist --no-warnings \"{link}\""
-                    : $"--dump-json --playlist-end 1 --no-warnings \"{link}\"";
+                var playlist = await _ytDlp.FetchPlaylistInfoAsync(normalizedUrl, RadioMp3.IsChecked);
 
-                var processInfo = new ProcessStartInfo
+                _currentPlaylistTitle = playlist.Title;
+                _playlistItems.Clear();
+                foreach (var item in playlist.Items)
+                    _playlistItems.Add(item);
+
+                SelectAllCheckBox.IsChecked = true;
+                PlaylistSelectionBorder.IsVisible = true;
+                PlaylistContentContainer.IsVisible = true;
+                TogglePlaylistBtn.Text = "➖";
+                PlaylistCountLabel.Text = $"({_playlistItems.Count} Kayıt)";
+
+                if (_playlistItems.Count > 0)
                 {
-                    FileName = _ytDlpPath,
-                    Arguments = arguments,
-                    WorkingDirectory = _safeAppDir,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = System.Text.Encoding.UTF8
-                };
-
-                processInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
-                processInfo.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-
-                using var process = Process.Start(processInfo);
-                string jsonOutput = process.StandardOutput.ReadToEnd() ?? string.Empty;
-                process.WaitForExit();
-
-                if (!string.IsNullOrEmpty(jsonOutput))
-                {
-                    var lines = jsonOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-
-                    if (isPlaylist)
-                    {
-                        var tempList = new List<PlaylistItem>();
-                        int index = 1;
-                        bool defaultMp3 = RadioMp3?.IsChecked ?? true;
-
-                        string pTitle = "Oynatma_Listesi";
-                        if (lines.Length > 0)
-                        {
-                            try
-                            {
-                                using JsonDocument tempDoc = JsonDocument.Parse(lines[0]);
-                                if (tempDoc.RootElement.TryGetProperty("playlist_title", out var ptEl) && ptEl.ValueKind == JsonValueKind.String)
-                                {
-                                    pTitle = ptEl.GetString() ?? "Oynatma_Listesi";
-                                }
-                            }
-                            catch { }
-                        }
-                        _currentPlaylistTitle = string.IsNullOrEmpty(pTitle) ? "Oynatma_Listesi" : pTitle;
-
-                        foreach (var line in lines)
-                        {
-                            try
-                            {
-                                using JsonDocument doc = JsonDocument.Parse(line);
-                                JsonElement root = doc.RootElement;
-                                string id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
-                                string title = root.TryGetProperty("title", out var titleEl) ? titleEl.GetString() ?? "Bilinmeyen Başlık" : "Bilinmeyen Başlık";
-                                tempList.Add(new PlaylistItem { Index = index, Id = id, Title = title, IsAudioMode = defaultMp3 });
-                                index++;
-                            }
-                            catch { }
-                        }
-
-                        MainThread.BeginInvokeOnMainThread(() =>
-                        {
-                            _playlistItems.Clear();
-                            foreach (var item in tempList) _playlistItems.Add(item);
-
-                            PlaylistCollectionView.ItemsSource = _playlistItems;
-                            PlaylistSelectionBorder.IsVisible = true;
-                            PlaylistContentContainer.IsVisible = true;
-                            TogglePlaylistBtn.Text = "➖";
-                            PlaylistCountLabel.Text = $"({_playlistItems.Count} Kayıt)";
-
-                            if (_playlistItems.Count > 0)
-                            {
-                                VideoTitleLabel.Text = _currentPlaylistTitle;
-                                ThumbnailImage.Source = ImageSource.FromUri(new Uri(_playlistItems[0].Thumbnail));
-                                VideoDurationLabel.Text = "⏱ Liste";
-                            }
-                        });
-                    }
-                    else
-                    {
-                        using JsonDocument doc = JsonDocument.Parse(lines[0]);
-                        JsonElement root = doc.RootElement;
-                        string title = root.TryGetProperty("title", out JsonElement tEl) ? tEl.GetString() ?? "Bilinmeyen Başlık" : "Bilinmeyen Başlık";
-                        string thumbnail = root.TryGetProperty("thumbnail", out JsonElement thEl) ? thEl.GetString() ?? "" : "";
-                        string durationText = "--:--";
-                        if (root.TryGetProperty("duration_string", out JsonElement durEl)) durationText = durEl.GetString() ?? "--:--";
-
-                        string hqThumb = thumbnail;
-                        if (!string.IsNullOrEmpty(hqThumb)) hqThumb = hqThumb.Replace("hqdefault.jpg", "maxresdefault.jpg");
-
-                        MainThread.BeginInvokeOnMainThread(() =>
-                        {
-                            VideoTitleLabel.Text = title;
-                            _singleVideoTitle = title;
-                            VideoDurationLabel.Text = $"⏱ {durationText}";
-                            if (!string.IsNullOrEmpty(thumbnail)) ThumbnailImage.Source = ImageSource.FromUri(new Uri(thumbnail));
-                            SingleVideoExtrasPanel.IsVisible = true;
-                        });
-                    }
+                    VideoTitleLabel.Text = _currentPlaylistTitle;
+                    ThumbnailImage.Source = ImageSource.FromUri(new Uri(_playlistItems[0].Thumbnail));
+                    VideoDurationLabel.Text = "⏱ Liste";
                 }
-            }
-            catch { }
-#endif
-        });
 
-        FetchInfoBtn.Text = "BUL";
-        FetchInfoBtn.IsEnabled = true;
+                StatusLabel.Text = $"{_playlistItems.Count} video listelendi.";
+            }
+            else
+            {
+                var meta = await _ytDlp.FetchSingleVideoInfoAsync(normalizedUrl);
+
+                _singleVideoTitle = meta.Title;
+                VideoTitleLabel.Text = meta.Title;
+                VideoDurationLabel.Text = $"⏱ {meta.DurationText}";
+                if (!string.IsNullOrEmpty(meta.ThumbnailUrl))
+                    ThumbnailImage.Source = ImageSource.FromUri(new Uri(meta.ThumbnailUrl));
+
+                SingleVideoExtrasPanel.IsVisible = true;
+                StatusLabel.Text = "Video hazır.";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = "Bilgi alınamadı.";
+            await DisplayAlert("Tarama Hatası", ex.Message, "Tamam");
+        }
+        finally
+        {
+            _isFetching = false;
+            FetchInfoBtn.Text = "BUL";
+            FetchInfoBtn.IsEnabled = _isSystemReady && !_isDownloading;
+            PasteBtn.IsEnabled = _isSystemReady && !_isDownloading;
+        }
     }
 
     private async void OnFetchSubtitleClicked(object? sender, EventArgs e)
     {
+        if (_isDownloading || _isFetching) return;
+
         string url = _currentVideoUrl;
         PlaylistItem? pItem = null;
+        Button? clickedBtn = sender as Button;
 
-        if (sender is Button btn && btn.BindingContext is PlaylistItem item)
+        if (clickedBtn?.BindingContext is PlaylistItem item)
         {
             url = item.Url;
             pItem = item;
-            btn.Text = "⏳...";
-        }
-        else if (sender is Button sBtn)
-        {
-            sBtn.Text = "⏳...";
         }
 
-        List<string> subLangs = new();
-        await Task.Run(() =>
+        if (!_ytDlp.TryValidateYouTubeUrl(url, out string validUrl)) return;
+
+        if (clickedBtn is not null)
         {
-#if WINDOWS
-            try
+            clickedBtn.IsEnabled = false;
+            clickedBtn.Text = "⏳";
+        }
+
+        try
+        {
+            var subLangs = await _ytDlp.FetchSubtitlesAsync(validUrl);
+            if (subLangs.Count == 0)
             {
-                var processInfo = new ProcessStartInfo
-                {
-                    FileName = _ytDlpPath,
-                    Arguments = $"--dump-json --no-warnings \"{url}\"",
-                    WorkingDirectory = _safeAppDir,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = System.Text.Encoding.UTF8
-                };
-                processInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
-                using var process = Process.Start(processInfo);
-                string jsonOutput = process.StandardOutput.ReadToEnd() ?? string.Empty;
-                process.WaitForExit();
-
-                if (!string.IsNullOrEmpty(jsonOutput))
-                {
-                    using JsonDocument doc = JsonDocument.Parse(jsonOutput);
-                    if (doc.RootElement.TryGetProperty("subtitles", out JsonElement subs))
-                    {
-                        foreach (var prop in subs.EnumerateObject()) subLangs.Add(prop.Name);
-                    }
-                    if (doc.RootElement.TryGetProperty("automatic_captions", out JsonElement autoSubs))
-                    {
-                        foreach (var prop in autoSubs.EnumerateObject())
-                        {
-                            if (!subLangs.Contains(prop.Name)) subLangs.Add(prop.Name + " (Oto)");
-                        }
-                    }
-                }
+                await DisplayAlert("Bilgi", "Bu videoda uygun altyazı bulunamadı.", "Tamam");
+                return;
             }
-            catch { }
-#endif
-        });
 
-        if (sender is Button resetBtn) resetBtn.Text = (pItem != null) ? "💬" : "💬 Altyazı";
+            subLangs.Insert(0, "Sıfırla (Altyazısız)");
+            string action = await DisplayActionSheet("Altyazı Seçin (Gömülü MKV İnecek)", "Kapat", null, subLangs.ToArray());
 
-        if (subLangs.Count == 0)
-        {
-            await DisplayAlert("Hata", "Bu videoda gömülü veya otomatik altyazı bulunamadı.", "Tamam");
-            return;
+            if (string.IsNullOrEmpty(action) || action == "Kapat") return;
+
+            string selCode = action == "Sıfırla (Altyazısız)" ? string.Empty : action;
+
+            if (pItem is not null)
+            {
+                pItem.SelectedSubtitle = selCode;
+                if (!string.IsNullOrEmpty(selCode)) pItem.IsAudioMode = false;
+                pItem.RefreshStatus();
+            }
+            else
+            {
+                _singleSelectedSubtitle = selCode;
+                if (!string.IsNullOrEmpty(selCode)) RadioMp4.IsChecked = true;
+                UpdateSingleVideoStatus();
+            }
         }
-
-        subLangs.Insert(0, "Sıfırla (İptal)");
-        string action = await DisplayActionSheet("Altyazı Seçin (Gömülü İnecek)", "Kapat", null, subLangs.ToArray());
-
-        if (action == "Kapat" || string.IsNullOrEmpty(action)) return;
-
-        string selCode = action == "Sıfırla (İptal)" ? "" : action;
-
-        if (pItem != null)
+        catch (Exception ex)
         {
-            pItem.SelectedSubtitle = selCode;
-            pItem.RefreshStatus();
+            await DisplayAlert("Altyazı Hatası", ex.Message, "Tamam");
         }
-        else
+        finally
         {
-            _singleSelectedSubtitle = selCode;
-            SingleStatusLabel.Text = string.IsNullOrEmpty(selCode) ? "" : $"[Altyazı: {selCode}] ";
+            if (clickedBtn is not null)
+            {
+                clickedBtn.Text = pItem is not null ? "💬" : "💬 Altyazı";
+                clickedBtn.IsEnabled = true;
+            }
         }
     }
 
     private async void OnFetchItemFormatClicked(object? sender, EventArgs e)
     {
+        if (_isDownloading || _isFetching) return;
+
         string url = _currentVideoUrl;
         PlaylistItem? pItem = null;
+        Button? clickedBtn = sender as Button;
 
-        if (sender is Button btn && btn.BindingContext is PlaylistItem item)
+        if (clickedBtn?.BindingContext is PlaylistItem item)
         {
             url = item.Url;
             pItem = item;
-            btn.Text = "⏳...";
-        }
-        else if (sender is Button sBtn)
-        {
-            sBtn.Text = "⏳...";
         }
 
-        List<VideoFormatInfo> parsedFormats = new();
+        if (!_ytDlp.TryValidateYouTubeUrl(url, out string validUrl)) return;
 
-        await Task.Run(() =>
+        if (clickedBtn is not null)
         {
-#if WINDOWS
-            try
+            clickedBtn.IsEnabled = false;
+            clickedBtn.Text = "⏳";
+        }
+
+        try
+        {
+            var parsedFormats = await _ytDlp.FetchFormatsAsync(validUrl);
+            if (parsedFormats.Count == 0)
             {
-                var processInfo = new ProcessStartInfo
+                await DisplayAlert("Bilgi", "Bu video için özel format bulunamadı.", "Tamam");
+                return;
+            }
+
+            var formatNames = parsedFormats.Select(f => f.DisplayName).ToArray();
+            string action = await DisplayActionSheet("Özel Video Formatı Seç", "Kapat", "Sıfırla (Genel Ayar)", formatNames);
+
+            if (string.IsNullOrEmpty(action) || action == "Kapat") return;
+
+            string targetFormatId = string.Empty;
+            string displayStatus = string.Empty;
+
+            if (action != "Sıfırla (Genel Ayar)")
+            {
+                var selectedFormat = parsedFormats.FirstOrDefault(f => f.DisplayName == action);
+                if (selectedFormat is not null)
                 {
-                    FileName = _ytDlpPath,
-                    Arguments = $"--dump-json --no-warnings \"{url}\"",
-                    WorkingDirectory = _safeAppDir,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = System.Text.Encoding.UTF8
-                };
-                processInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
-                using var process = Process.Start(processInfo);
-                string jsonOutput = process.StandardOutput.ReadToEnd() ?? string.Empty;
-                process.WaitForExit();
-
-                if (!string.IsNullOrEmpty(jsonOutput))
-                {
-                    using JsonDocument doc = JsonDocument.Parse(jsonOutput);
-                    if (doc.RootElement.TryGetProperty("formats", out JsonElement formatsArray))
-                    {
-                        foreach (var fmt in formatsArray.EnumerateArray())
-                        {
-                            string vcodec = fmt.TryGetProperty("vcodec", out JsonElement vc) ? vc.GetString() ?? "none" : "none";
-                            if (vcodec == "none" || vcodec.Contains("images")) continue;
-
-                            string ext = fmt.TryGetProperty("ext", out JsonElement ex) ? ex.GetString() ?? "" : "";
-                            string height = fmt.TryGetProperty("height", out JsonElement h) && h.ValueKind == JsonValueKind.Number ? h.GetInt32().ToString() + "p" : "";
-                            if (string.IsNullOrEmpty(height)) continue;
-
-                            double filesize = 0;
-                            if (fmt.TryGetProperty("filesize", out JsonElement fs) && fs.ValueKind == JsonValueKind.Number)
-                                filesize = fs.GetDouble() / (1024 * 1024);
-                            else if (fmt.TryGetProperty("filesize_approx", out JsonElement fsa) && fsa.ValueKind == JsonValueKind.Number)
-                                filesize = fsa.GetDouble() / (1024 * 1024);
-
-                            string codecShort = vcodec.Contains("avc") ? "H264" : (vcodec.Contains("vp9") ? "VP9" : (vcodec.Contains("av01") ? "AV1" : vcodec));
-                            string sizeStr = filesize > 0 ? $"~{filesize:F1} MB" : "Bilinmiyor";
-
-                            string formatId = fmt.TryGetProperty("format_id", out var fIdEl) ? fIdEl.GetString() ?? "" : "";
-
-                            parsedFormats.Add(new VideoFormatInfo
-                            {
-                                FormatId = formatId,
-                                DisplayName = $"{height} | {ext.ToUpper()} ({codecShort}) | {sizeStr}"
-                            });
-                        }
-                    }
+                    targetFormatId = selectedFormat.FormatId;
+                    displayStatus = $"[{selectedFormat.DisplayName}]";
                 }
             }
-            catch { }
-#endif
-        });
 
-        if (sender is Button resetBtn) resetBtn.Text = (pItem != null) ? "⚙️" : "⚙️ Özel Format";
-
-        if (parsedFormats.Count == 0)
-        {
-            await DisplayAlert("Hata", "Bu video için format bulunamadı.", "Tamam");
-            return;
-        }
-
-        parsedFormats.Reverse();
-        var formatNames = parsedFormats.Select(f => f.DisplayName).ToArray();
-        string action = await DisplayActionSheet($"Format Seç", "Kapat", "Sıfırla (Genel Ayar)", formatNames);
-
-        if (action == "Kapat" || string.IsNullOrEmpty(action)) return;
-
-        string targetFormatId = "";
-        string displayStatus = "";
-
-        if (action != "Sıfırla (Genel Ayar)")
-        {
-            var selectedFormat = parsedFormats.FirstOrDefault(f => f.DisplayName == action);
-            if (selectedFormat != null)
+            if (pItem is not null)
             {
-                targetFormatId = selectedFormat.FormatId;
-                displayStatus = $"[{selectedFormat.DisplayName}]";
-            }
-        }
-
-        if (pItem != null)
-        {
-            pItem.CustomFormatId = targetFormatId;
-            pItem.CustomFormatName = displayStatus;
-
-            if (!string.IsNullOrEmpty(targetFormatId)) pItem.IsAudioMode = false;
-
-            pItem.RefreshStatus();
-        }
-        else
-        {
-            _singleCustomFormatId = targetFormatId;
-            _singleCustomFormatName = displayStatus;
-            string existingSub = string.IsNullOrEmpty(_singleSelectedSubtitle) ? "" : $"[Altyazı: {_singleSelectedSubtitle}] ";
-            SingleStatusLabel.Text = $"{existingSub}{displayStatus}";
-
-            if (!string.IsNullOrEmpty(targetFormatId))
-            {
-                RadioMp4.IsChecked = true;
-                FormatQualityPanel.IsEnabled = false;
-                FormatQualityPanel.Opacity = 0.5;
+                pItem.CustomFormatId = targetFormatId;
+                pItem.CustomFormatName = displayStatus;
+                if (!string.IsNullOrEmpty(targetFormatId)) pItem.IsAudioMode = false;
+                pItem.RefreshStatus();
             }
             else
             {
-                FormatQualityPanel.IsEnabled = true;
-                FormatQualityPanel.Opacity = 1.0;
+                _singleCustomFormatId = targetFormatId;
+                _singleCustomFormatName = displayStatus;
+                UpdateSingleVideoStatus();
+
+                if (!string.IsNullOrEmpty(targetFormatId))
+                {
+                    RadioMp4.IsChecked = true;
+                    FormatQualityPanel.IsEnabled = false;
+                    FormatQualityPanel.Opacity = 0.5;
+                }
+                else
+                {
+                    FormatQualityPanel.IsEnabled = true;
+                    FormatQualityPanel.Opacity = 1.0;
+                }
             }
         }
+        catch (Exception ex)
+        {
+            await DisplayAlert("Format Hatası", ex.Message, "Tamam");
+        }
+        finally
+        {
+            if (clickedBtn is not null)
+            {
+                clickedBtn.Text = pItem is not null ? "⚙️" : "⚙️ Özel Format";
+                clickedBtn.IsEnabled = true;
+            }
+        }
+    }
+
+    private void UpdateSingleVideoStatus()
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(_singleSelectedSubtitle))
+            parts.Add($"[Altyazı: {_singleSelectedSubtitle}]");
+        if (!string.IsNullOrEmpty(_singleCustomFormatName))
+            parts.Add(_singleCustomFormatName);
+
+        SingleStatusLabel.Text = string.Join(" ", parts);
     }
 
     private void OnCancelClicked(object? sender, EventArgs e)
     {
-        if (_currentDownloadProcess != null && !_currentDownloadProcess.HasExited)
-        {
-            _isCancelled = true;
-            try { _currentDownloadProcess.Kill(true); } catch { }
+        if (_downloadCts is null || _downloadCts.IsCancellationRequested) return;
 
-            CurrentFileLabel.Text = "❌ İşlem iptal edildi.";
-            ProgressText.Text = "Kullanıcı durdurdu.";
-            ProgressText.TextColor = Colors.Red;
-
-            DownloadBtn.IsEnabled = true;
-            UrlEntry.IsEnabled = true;
-            CancelBtn.IsVisible = false;
-        }
+        _downloadCts.Cancel();
+        CancelBtn.IsEnabled = false;
+        CurrentFileLabel.Text = "❌ İşlem iptal ediliyor...";
+        ProgressText.Text = "Kullanıcı durdurdu.";
+        ProgressText.TextColor = Colors.Red;
     }
 
     private async void OnDownloadClicked(object? sender, EventArgs e)
     {
-        string link = UrlEntry.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrEmpty(link))
+        if (_isDownloading || _isFetching) return;
+
+        string rawLink = UrlEntry.Text?.Trim() ?? string.Empty;
+        if (!_ytDlp.TryValidateYouTubeUrl(rawLink, out string validUrl))
         {
             await DisplayAlert("Hata", "Lütfen geçerli bir YouTube linki yapıştırın.", "Tamam");
             return;
         }
 
-        string ffmpegPath = Path.Combine(_safeAppDir, "ffmpeg.exe");
-        if (!File.Exists(ffmpegPath))
+        if (!_ytDlp.IsFfmpegAvailable)
         {
-            await DisplayAlert("Kritik Hata", "ffmpeg.exe klasörde bulunamadı.", "Tamam");
+            await DisplayAlert("Kritik Hata", "ffmpeg.exe uygulama klasöründe bulunamadı.", "Tamam");
             return;
         }
 
         bool isPlaylistDownload = PlaylistSelectionBorder.IsVisible;
-        var selectedItems = isPlaylistDownload ? _playlistItems.Where(x => x.IsSelected).ToList() : new List<PlaylistItem>();
+        var selectedItems = isPlaylistDownload
+            ? _playlistItems.Where(x => x.IsSelected).ToList()
+            : new List<PlaylistItem>();
 
         if (isPlaylistDownload && selectedItems.Count == 0)
         {
-            await DisplayAlert("Uyarı", "Lütfen listeden indirilecek en az 1 video/şarkı seçin.", "Tamam");
+            await DisplayAlert("Uyarı", "Lütfen listeden indirilecek en az 1 video seçin.", "Tamam");
             return;
         }
 
-        bool isGlobalMp3 = RadioMp3?.IsChecked ?? true;
-        string globalQuality = QualityPicker?.SelectedItem?.ToString() ?? "";
+        bool isGlobalMp3 = RadioMp3.IsChecked;
+        string globalQuality = QualityPicker.SelectedItem?.ToString() ?? string.Empty;
+        var codecPref = (VideoCodecPreference)Math.Clamp(CodecPicker.SelectedIndex, 0, 3);
+        bool useSponsorBlock = SponsorBlockSwitch.IsToggled;
 
-        _isCancelled = false;
-        DownloadBtn.IsEnabled = false;
-        UrlEntry.IsEnabled = false;
-        CancelBtn.IsVisible = true;
+        _downloadCts?.Dispose();
+        _downloadCts = new CancellationTokenSource();
+        var ct = _downloadCts.Token;
+
+        SetDownloadUiState(isDownloading: true);
         ProgressContainer.IsVisible = true;
         DownloadProgressBar.Progress = 0;
+        ProgressText.TextColor = (Color)Resources["SubTextColor"];
+        ProgressText.Text = "Hazırlanıyor...";
 
         if (isPlaylistDownload)
         {
@@ -841,268 +642,172 @@ public partial class MainPage : ContentPage
             TotalProgressText.IsVisible = false;
         }
 
-        if (isPlaylistDownload)
+        var progressReporter = new Progress<DownloadProgressInfo>(info =>
         {
-            int total = selectedItems.Count;
-            int current = 1;
+            if (ct.IsCancellationRequested) return;
 
-            foreach (var item in selectedItems)
+            if (info.Progress.HasValue)
+                DownloadProgressBar.Progress = info.Progress.Value;
+
+            if (!string.IsNullOrEmpty(info.CurrentFileLabel))
+                CurrentFileLabel.Text = info.CurrentFileLabel;
+
+            if (!string.IsNullOrEmpty(info.ProgressText))
             {
-                if (_isCancelled) break;
-                MainThread.BeginInvokeOnMainThread(() => {
+                ProgressText.Text = info.ProgressText;
+                ProgressText.TextColor = info.IsWarning
+                    ? Colors.OrangeRed
+                    : (Color)Resources["SubTextColor"];
+            }
+        });
+
+        int successCount = 0;
+        var failedDetails = new List<string>();
+        bool wasCancelled = false;
+
+        try
+        {
+            if (isPlaylistDownload)
+            {
+                int total = selectedItems.Count;
+                for (int i = 0; i < total; i++)
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        wasCancelled = true;
+                        break;
+                    }
+
+                    var item = selectedItems[i];
+                    int current = i + 1;
+
                     ThumbnailImage.Source = ImageSource.FromUri(new Uri(item.Thumbnail));
                     VideoTitleLabel.Text = item.Title;
-                    TotalProgressText.Text = $"📁 Toplam İlerleme: {current - 1} / {total} Video Tamamlandı";
-                });
+                    TotalProgressText.Text = $"📁 Toplam İlerleme: {successCount} / {total} Video Tamamlandı";
 
-                bool processAudio = item.IsAudioMode;
-                if (!string.IsNullOrEmpty(item.CustomFormatId)) processAudio = false;
+                    bool processAudio = item.IsAudioMode && string.IsNullOrEmpty(item.CustomFormatId);
 
-                await StartDownloadProcessAsync(item.Url, processAudio, globalQuality, item.CustomFormatId, item.CustomFormatName, item.SelectedSubtitle, true, current, total, item.Title);
+                    var req = new DownloadRequest
+                    {
+                        Url = item.Url,
+                        OutputDirectory = _downloadDir,
+                        IsAudioOnly = processAudio,
+                        GlobalQuality = globalQuality,
+                        CodecPreference = codecPref,
+                        CustomFormatId = item.CustomFormatId,
+                        CustomFormatName = item.CustomFormatName,
+                        SubtitleLanguage = item.SelectedSubtitle,
+                        UseSponsorBlock = useSponsorBlock,
+                        IsPlaylistItem = true,
+                        PlaylistTitle = _currentPlaylistTitle,
+                        ItemIndex = current,
+                        TotalCount = total,
+                        VideoTitle = item.Title
+                    };
 
-                if (!_isCancelled)
-                {
-                    MainThread.BeginInvokeOnMainThread(() => TotalProgressText.Text = $"📁 Toplam İlerleme: {current} / {total} Video Tamamlandı");
+                    var result = await _ytDlp.DownloadAsync(req, progressReporter, ct);
+                    if (result.WasCancelled)
+                    {
+                        wasCancelled = true;
+                        break;
+                    }
+
+                    if (result.Success)
+                        successCount++;
+                    else
+                        failedDetails.Add($"{item.Title}: {result.ErrorMessage}");
+
+                    TotalProgressText.Text = $"📁 Toplam İlerleme: {successCount} / {total} Video Tamamlandı";
                 }
-                current++;
             }
+            else
+            {
+                bool processAudio = isGlobalMp3 && string.IsNullOrEmpty(_singleCustomFormatId);
+
+                var req = new DownloadRequest
+                {
+                    Url = validUrl,
+                    OutputDirectory = _downloadDir,
+                    IsAudioOnly = processAudio,
+                    GlobalQuality = globalQuality,
+                    CodecPreference = codecPref,
+                    CustomFormatId = _singleCustomFormatId,
+                    CustomFormatName = _singleCustomFormatName,
+                    SubtitleLanguage = _singleSelectedSubtitle,
+                    UseSponsorBlock = useSponsorBlock,
+                    IsPlaylistItem = false,
+                    VideoTitle = _singleVideoTitle
+                };
+
+                var result = await _ytDlp.DownloadAsync(req, progressReporter, ct);
+                wasCancelled = result.WasCancelled;
+
+                if (result.Success)
+                    successCount = 1;
+                else if (!result.WasCancelled)
+                    failedDetails.Add(result.ErrorMessage ?? "Bilinmeyen hata.");
+            }
+        }
+        finally
+        {
+            SetDownloadUiState(isDownloading: false);
+            _downloadCts?.Dispose();
+            _downloadCts = null;
+        }
+
+        if (wasCancelled)
+        {
+            CurrentFileLabel.Text = "❌ İşlem iptal edildi.";
+            ProgressText.Text = "Kullanıcı durdurdu.";
+            ProgressText.TextColor = Colors.Red;
+            return;
+        }
+
+        if (failedDetails.Count == 0)
+        {
+            DownloadProgressBar.Progress = 1.0;
+            CurrentFileLabel.Text = "✅ Tüm İşlemler Başarıyla Tamamlandı!";
+            ProgressText.Text = "İndirme bitti.";
+            ProgressText.TextColor = (Color)Resources["AccentColor"];
+
+            if (Preferences.Default.Get("AutoOpenFolder", false))
+                _windowHelper.OpenFolder(_downloadDir);
+        }
+        else if (successCount > 0)
+        {
+            CurrentFileLabel.Text = $"⚠️ {successCount} indirildi, {failedDetails.Count} başarısız.";
+            ProgressText.Text = failedDetails[0];
+            ProgressText.TextColor = Colors.OrangeRed;
+            await DisplayAlert("Kısmi Tamamlanma", string.Join("\n\n", failedDetails.Take(5)), "Tamam");
         }
         else
         {
-            bool processAudio = isGlobalMp3;
-            if (!string.IsNullOrEmpty(_singleCustomFormatId)) processAudio = false;
-
-            await StartDownloadProcessAsync(link, processAudio, globalQuality, _singleCustomFormatId, _singleCustomFormatName, _singleSelectedSubtitle, false, 1, 1, _singleVideoTitle);
-        }
-
-        if (_isCancelled) return;
-
-        DownloadBtn.IsEnabled = true;
-        UrlEntry.IsEnabled = true;
-        CancelBtn.IsVisible = false;
-        CurrentFileLabel.Text = "✅ Tüm İşlemler Başarıyla Tamamlandı!";
-        ProgressText.Text = "İndirme Bitti!";
-        ProgressText.TextColor = (Color)Resources["AccentColor"];
-
-        if (Preferences.Default.Get("AutoOpenFolder", false))
-        {
-#if WINDOWS
-            if (Directory.Exists(_downloadDir)) Process.Start("explorer.exe", _downloadDir);
-#endif
+            CurrentFileLabel.Text = "❌ İndirme başarısız oldu.";
+            ProgressText.Text = failedDetails[0];
+            ProgressText.TextColor = Colors.Red;
+            await DisplayAlert("İndirme Hatası", failedDetails[0], "Tamam");
         }
     }
 
-    private Task StartDownloadProcessAsync(string link, bool isMp3, string globalQuality, string? customFormatId, string? customFormatName, string? subtitleLang, bool isPlaylist, int currentIndex, int totalCount, string videoTitle)
+    private void SetDownloadUiState(bool isDownloading)
     {
-        return Task.Run(() =>
-        {
-#if WINDOWS
-            string safeAppDir = _appDir.TrimEnd('\\');
-            string fastArgs = "";
-            string fileSuffix = "";
+        _isDownloading = isDownloading;
 
-            bool isCustomFormat = !string.IsNullOrEmpty(customFormatId);
+        DownloadBtn.IsEnabled = !isDownloading && _isSystemReady;
+        FetchInfoBtn.IsEnabled = !isDownloading && _isSystemReady;
+        PasteBtn.IsEnabled = !isDownloading && _isSystemReady;
+        UrlEntry.IsEnabled = !isDownloading;
+        SelectFolderBtn.IsEnabled = !isDownloading;
+        SettingsBtn.IsEnabled = !isDownloading;
+        SettingsPanel.IsEnabled = !isDownloading;
+        SingleVideoExtrasPanel.IsEnabled = !isDownloading;
+        PlaylistSelectionBorder.IsEnabled = !isDownloading;
 
-            if (isCustomFormat)
-            {
-                var match = Regex.Match(customFormatName ?? "", @"\d{3,4}p");
-                string res = match.Success ? match.Value : "Ozel";
-                fileSuffix = $"{res}_{customFormatId}";
-            }
-            else if (isMp3)
-            {
-                string kbpsNum = Regex.Match(globalQuality, @"\d+").Value;
-                fileSuffix = $"Ses_{kbpsNum}K";
-            }
-            else
-            {
-                if (globalQuality.Contains("En İyi")) fileSuffix = "Maksimum";
-                else fileSuffix = Regex.Match(globalQuality, @"\d{3,4}").Value + "p";
-            }
+        bool hasSingleCustomFormat = !string.IsNullOrEmpty(_singleCustomFormatId);
+        FormatQualityPanel.IsEnabled = !isDownloading && !hasSingleCustomFormat;
+        FormatQualityPanel.Opacity = hasSingleCustomFormat ? 0.5 : 1.0;
 
-            string safePlaylistTitle = string.IsNullOrEmpty(_currentPlaylistTitle) ? "Arsiv" : string.Join("_", _currentPlaylistTitle.Split(Path.GetInvalidFileNameChars()));
-
-            string outputTemplate = isPlaylist
-                ? $"-o \"{_downloadDir}\\Playlist_Arsivleri\\{safePlaylistTitle}\\{currentIndex:00} - %(title)s ({fileSuffix}).%(ext)s\""
-                : $"-o \"{_downloadDir}\\Tekli_Indirmeler\\%(title)s ({fileSuffix}).%(ext)s\"";
-
-            string modeArgs = "";
-            string subtitleArgs = "";
-            string mergeFmt = "mp4";
-
-            if (!string.IsNullOrEmpty(subtitleLang) && !isMp3)
-            {
-                bool isAuto = subtitleLang.Contains("(Oto)");
-                string cleanLang = subtitleLang.Replace(" (Oto)", "").Trim();
-
-                string subType = isAuto ? "--write-auto-subs" : "--write-subs";
-                subtitleArgs = $"{subType} --sub-langs \"{cleanLang}\" --convert-subs srt --embed-subs --compat-options no-keep-subs ";
-                mergeFmt = "mkv";
-            }
-
-            if (isMp3)
-            {
-                fastArgs = $"--newline --no-color --no-warnings -N 16 --http-chunk-size 10M " +
-                           $"--extractor-args \"youtube:player_client=android,web\" " +
-                           $"--continue --windows-filenames --sponsorblock-remove all " +
-                           $"--no-write-info-json --clean-info-json " +
-                           $"--ffmpeg-location \"{safeAppDir}\"";
-
-                string kbps = Regex.Match(globalQuality, @"\d+").Value;
-                if (string.IsNullOrEmpty(kbps)) kbps = "192";
-                modeArgs = $"-f bestaudio/best -x --audio-format mp3 --audio-quality {kbps}K --embed-metadata --embed-thumbnail";
-            }
-            else
-            {
-                fastArgs = $"--newline --no-color --no-warnings -N 8 --http-chunk-size 5M " +
-                           $"--continue --windows-filenames --sponsorblock-remove all " +
-                           $"--no-write-info-json --clean-info-json " +
-                           $"--ffmpeg-location \"{safeAppDir}\"";
-
-                if (isCustomFormat)
-                {
-                    modeArgs = $"-f {customFormatId}+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best --merge-output-format {mergeFmt} --embed-metadata {subtitleArgs}";
-                }
-                else
-                {
-                    int codecPref = Preferences.Default.Get("DefaultCodec", 0);
-                    string cRule = codecPref switch
-                    {
-                        1 => "vcodec^=avc1", // H264
-                        2 => "vcodec^=vp9",  // VP9
-                        3 => "vcodec^=av01", // AV1
-                        _ => ""
-                    };
-                    string cStr = string.IsNullOrEmpty(cRule) ? "" : $"[{cRule}]";
-
-                    string formatStr;
-                    if (globalQuality.Contains("En İyi"))
-                    {
-                        formatStr = $"bestvideo{cStr}[ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best";
-                    }
-                    else
-                    {
-                        string res = Regex.Match(globalQuality, @"\d{3,4}").Value;
-                        if (!string.IsNullOrEmpty(res))
-                        {
-                            formatStr = $"bestvideo{cStr}[height<={res}][ext=mp4]+bestaudio[ext=m4a]/" +
-                                        $"bestvideo[height<={res}][ext=mp4]+bestaudio[ext=m4a]/" +
-                                        $"best[height<={res}]/best";
-                        }
-                        else
-                        {
-                            formatStr = $"bestvideo{cStr}[ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best";
-                        }
-                    }
-                    modeArgs = $"-f \"{formatStr}\" --merge-output-format {mergeFmt} --embed-metadata {subtitleArgs}";
-                }
-            }
-
-            string arguments = $"{fastArgs} {modeArgs} {outputTemplate} \"{link}\"";
-
-            var processInfo = new ProcessStartInfo
-            {
-                FileName = Path.Combine(safeAppDir, "yt-dlp.exe"),
-                Arguments = arguments,
-                WorkingDirectory = safeAppDir,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8
-            };
-
-            processInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
-            processInfo.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-
-            _currentDownloadProcess = new Process { StartInfo = processInfo };
-
-            var regexProgress = new Regex(@"\[download\]\s+([\d.]+)%(?:.*?at\s+([\d.\w]+/?s))?(?:.*?ETA\s+([\d:]+))?");
-            var regexDest = new Regex(@"\[download\] Destination:\s+(.+)$");
-            var regexAlready = new Regex(@"\[download\]\s+(.+?)\s+has already been downloaded");
-
-            string currentIcon = isMp3 ? "🎵" : "🎬";
-            string displayTitle = isPlaylist ? $"{currentIndex:00} - {videoTitle}" : videoTitle;
-            MainThread.BeginInvokeOnMainThread(() => CurrentFileLabel.Text = $"⬇ {displayTitle}");
-
-            _currentDownloadProcess.OutputDataReceived += (sender, e) =>
-            {
-                if (_isCancelled) return;
-                string outputLine = e.Data ?? string.Empty;
-
-                if (!string.IsNullOrEmpty(outputLine))
-                {
-                    var destMatch = regexDest.Match(outputLine);
-                    if (destMatch.Success)
-                    {
-                        string fileName = Path.GetFileName(destMatch.Groups[1].Value);
-                        MainThread.BeginInvokeOnMainThread(() => CurrentFileLabel.Text = $"⬇ {fileName}");
-                    }
-
-                    var alreadyMatch = regexAlready.Match(outputLine);
-                    if (alreadyMatch.Success)
-                    {
-                        string fileName = Path.GetFileName(alreadyMatch.Groups[1].Value);
-                        MainThread.BeginInvokeOnMainThread(() => CurrentFileLabel.Text = $"✅ Mevcut: {fileName}");
-                    }
-
-                    var match = regexProgress.Match(outputLine);
-                    if (match.Success && double.TryParse(match.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double progress))
-                    {
-                        string speed = match.Groups[2].Success ? match.Groups[2].Value : "";
-                        string eta = match.Groups[3].Success ? match.Groups[3].Value : "";
-
-                        MainThread.BeginInvokeOnMainThread(() =>
-                        {
-                            if (_isCancelled) return;
-                            DownloadProgressBar.Progress = progress / 100.0;
-
-                            string progressInfo = "";
-                            if (isPlaylist) progressInfo += $"[{currentIcon} {currentIndex}/{totalCount}] ";
-
-                            progressInfo += $"% {progress:F1}";
-                            if (!string.IsNullOrEmpty(speed)) progressInfo += $" | {speed}";
-                            if (!string.IsNullOrEmpty(eta)) progressInfo += $" | Kalan: {eta}";
-
-                            ProgressText.Text = progressInfo;
-                        });
-                    }
-                    else if (outputLine.Contains("[ExtractAudio]") || outputLine.Contains("[Merger]") || outputLine.Contains("[EmbedSubtitle]"))
-                    {
-                        MainThread.BeginInvokeOnMainThread(() =>
-                        {
-                            if (_isCancelled) return;
-                            DownloadProgressBar.Progress = 1.0;
-                            string prefix = isPlaylist ? $"[{currentIcon} {currentIndex}/{totalCount}] " : "";
-                            ProgressText.Text = $"{prefix}İşleniyor (Format/Altyazı Ayarlanıyor)...";
-                        });
-                    }
-                }
-            };
-
-            _currentDownloadProcess.ErrorDataReceived += (sender, e) =>
-            {
-                if (_isCancelled) return;
-                string errorLine = e.Data ?? string.Empty;
-                if (!string.IsNullOrEmpty(errorLine))
-                {
-                    MainThread.BeginInvokeOnMainThread(() => ProgressText.Text = $"Uyarı: {errorLine}");
-                }
-            };
-
-            try
-            {
-                _currentDownloadProcess.Start();
-                _currentDownloadProcess.BeginOutputReadLine();
-                _currentDownloadProcess.BeginErrorReadLine();
-                _currentDownloadProcess.WaitForExit();
-            }
-            catch { }
-            finally
-            {
-                _currentDownloadProcess = null;
-            }
-#endif
-        });
+        CancelBtn.IsVisible = isDownloading;
+        CancelBtn.IsEnabled = isDownloading;
     }
 }
