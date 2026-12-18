@@ -25,9 +25,7 @@ public class WindowHelper
     public void BringToFront(Window? window)
     {
 #if WINDOWS
-        var platformWindow = window?.Handler?.PlatformView as Microsoft.UI.Xaml.Window
-                             ?? Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
-
+        var platformWindow = GetPlatformWindow(window);
         if (platformWindow is null) return;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(platformWindow);
@@ -46,9 +44,7 @@ public class WindowHelper
         };
         folderPicker.FileTypeFilter.Add("*");
 
-        var platformWindow = window?.Handler?.PlatformView as Microsoft.UI.Xaml.Window
-                             ?? Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
-
+        var platformWindow = GetPlatformWindow(window);
         if (platformWindow is not null)
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(platformWindow);
@@ -56,6 +52,29 @@ public class WindowHelper
         }
 
         var result = await folderPicker.PickSingleFolderAsync();
+        return result?.Path;
+#else
+        return await Task.FromResult<string?>(null);
+#endif
+    }
+
+    public async Task<string?> PickTextFileAsync(Window? window)
+    {
+#if WINDOWS
+        var filePicker = new Windows.Storage.Pickers.FileOpenPicker
+        {
+            SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads
+        };
+        filePicker.FileTypeFilter.Add(".txt");
+
+        var platformWindow = GetPlatformWindow(window);
+        if (platformWindow is not null)
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(platformWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(filePicker, hwnd);
+        }
+
+        var result = await filePicker.PickSingleFileAsync();
         return result?.Path;
 #else
         return await Task.FromResult<string?>(null);
@@ -76,4 +95,62 @@ public class WindowHelper
         Process.Start(psi);
 #endif
     }
+
+    public bool OpenFile(string filePath)
+    {
+#if WINDOWS
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return false;
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = filePath,
+            UseShellExecute = true
+        });
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public bool RevealFileInExplorer(string filePath, string fallbackDir)
+    {
+#if WINDOWS
+        if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add("/select,");
+            psi.ArgumentList.Add(filePath);
+            Process.Start(psi);
+            return true;
+        }
+
+        string? parentDir = !string.IsNullOrWhiteSpace(filePath) ? Path.GetDirectoryName(filePath) : null;
+        if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
+        {
+            OpenFolder(parentDir);
+            return true;
+        }
+
+        if (Directory.Exists(fallbackDir))
+        {
+            OpenFolder(fallbackDir);
+            return true;
+        }
+
+        return false;
+#else
+        return false;
+#endif
+    }
+
+#if WINDOWS
+    private static Microsoft.UI.Xaml.Window? GetPlatformWindow(Window? window) =>
+        window?.Handler?.PlatformView as Microsoft.UI.Xaml.Window
+        ?? Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window;
+#endif
 }

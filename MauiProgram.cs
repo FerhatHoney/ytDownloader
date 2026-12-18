@@ -18,6 +18,7 @@ public static class MauiProgram
 
         builder.Services.AddSingleton<YtDlpService>();
         builder.Services.AddSingleton<WindowHelper>();
+        builder.Services.AddSingleton<HistoryService>();
         builder.Services.AddSingleton<MainPage>();
 
 #if DEBUG

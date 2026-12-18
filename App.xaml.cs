@@ -11,11 +11,11 @@ public partial class App : Application
     {
         return new Window(new AppShell())
         {
-            Width = 1000,
-            Height = 760,
-            MinimumWidth = 680,
-            MinimumHeight = 600,
-            Title = "YouTube İndirici"
+            Width = 1040,
+            Height = 820,
+            MinimumWidth = 720,
+            MinimumHeight = 640,
+            Title = "YouTube İndirici Pro"
         };
     }
 }

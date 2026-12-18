@@ -11,6 +11,8 @@ namespace ytDownloader.Services;
 
 public class YtDlpService
 {
+    private const string FinalFileMarker = "YTDL_FINAL_FILE::";
+
     private static readonly HttpClient HttpClient = new()
     {
         Timeout = TimeSpan.FromMinutes(3)
@@ -19,6 +21,14 @@ public class YtDlpService
     private static readonly string[] PriorityAutoSubLangs =
     [
         "tr", "en", "en-orig", "de", "fr", "es", "it", "ru", "ar", "ja", "ko"
+    ];
+
+    // Çoklu platform modunda otomatik pano yakalama için izin verilen medya alan adları
+    private static readonly string[] AutoPasteMediaDomains =
+    [
+        "youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com",
+        "tiktok.com", "vimeo.com", "soundcloud.com", "twitch.tv", "reddit.com",
+        "facebook.com", "fb.watch", "dailymotion.com", "kick.com", "bilibili.com"
     ];
 
     private static readonly Regex ProgressRegex = new(
@@ -32,6 +42,10 @@ public class YtDlpService
     private static readonly Regex AlreadyRegex = new(
         @"\[download\]\s+(.+?)\s+has already been downloaded",
         RegexOptions.Compiled);
+
+    private static readonly Regex ArchiveSkipRegex = new(
+        @"has already been recorded in the archive",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public string AppDir { get; }
     public string YtDlpPath { get; }
@@ -48,14 +62,16 @@ public class YtDlpService
     public bool IsFfmpegAvailable => File.Exists(FfmpegPath);
     public bool IsYtDlpAvailable => File.Exists(YtDlpPath);
 
-    public bool TryValidateYouTubeUrl(string? rawInput, out string normalizedUrl)
+    public bool TryValidateUrl(
+        string? rawInput,
+        bool allowMultiPlatform,
+        bool isAutoPaste,
+        out string normalizedUrl)
     {
         normalizedUrl = string.Empty;
         if (string.IsNullOrWhiteSpace(rawInput)) return false;
 
         string trimmed = rawInput.Trim();
-
-        // Kontrol karakterleri, boşluk veya tırnak içeren girdileri reddet
         if (trimmed.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\''))
             return false;
 
@@ -71,12 +87,23 @@ public class YtDlpService
             return false;
 
         string host = uri.Host.ToLowerInvariant();
-        bool isYouTubeHost = host == "youtube.com" ||
-                             host == "youtu.be" ||
-                             host.EndsWith(".youtube.com", StringComparison.Ordinal);
+        if (string.IsNullOrWhiteSpace(host) || !host.Contains('.'))
+            return false;
 
-        if (!isYouTubeHost) return false;
-        if (uri.AbsolutePath.Length <= 1 && string.IsNullOrEmpty(uri.Query)) return false;
+        bool isYouTube = IsDomainMatch(host, "youtube.com") || IsDomainMatch(host, "youtu.be");
+
+        if (!allowMultiPlatform)
+        {
+            if (!isYouTube) return false;
+            if (uri.AbsolutePath.Length <= 1 && string.IsNullOrEmpty(uri.Query)) return false;
+        }
+        else if (isAutoPaste)
+        {
+            // Otomatik panoda rastgele haber/arama linklerini yakalamamak için bilinen medya sitelerini kontrol et
+            bool isKnownMedia = AutoPasteMediaDomains.Any(d => IsDomainMatch(host, d));
+            if (!isKnownMedia) return false;
+            if (uri.AbsolutePath.Length <= 1 && string.IsNullOrEmpty(uri.Query)) return false;
+        }
 
         normalizedUrl = uri.AbsoluteUri;
         return true;
@@ -87,10 +114,15 @@ public class YtDlpService
         if (!Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri))
             return YouTubeUrlKind.SingleVideo;
 
+        string host = uri.Host.ToLowerInvariant();
+        bool isYouTube = IsDomainMatch(host, "youtube.com") || IsDomainMatch(host, "youtu.be");
+        if (!isYouTube)
+            return YouTubeUrlKind.ExternalMedia;
+
         var query = HttpUtility.ParseQueryString(uri.Query);
         string? listId = query["list"];
         string? videoId = query["v"];
-        bool isShortLink = uri.Host.Equals("youtu.be", StringComparison.OrdinalIgnoreCase);
+        bool isShortLink = IsDomainMatch(host, "youtu.be");
 
         if (string.IsNullOrWhiteSpace(listId))
             return YouTubeUrlKind.SingleVideo;
@@ -102,6 +134,55 @@ public class YtDlpService
             return YouTubeUrlKind.VideoInPlaylist;
 
         return YouTubeUrlKind.PurePlaylist;
+    }
+
+    public bool TryBuildClipSection(
+        string? startRaw,
+        string? endRaw,
+        out string? sectionArg,
+        out string? errorMessage)
+    {
+        sectionArg = null;
+        errorMessage = null;
+
+        string s = startRaw?.Trim() ?? string.Empty;
+        string e = endRaw?.Trim() ?? string.Empty;
+
+        if (string.IsNullOrEmpty(s) && string.IsNullOrEmpty(e))
+            return true;
+
+        TimeSpan startTs = TimeSpan.Zero;
+        TimeSpan? endTs = null;
+
+        if (!string.IsNullOrEmpty(s))
+        {
+            if (!TryParseTime(s, out startTs))
+            {
+                errorMessage = "Başlangıç zamanı geçersiz. Örnek format: 00:01:30 veya 01:30";
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(e))
+        {
+            if (!TryParseTime(e, out TimeSpan parsedEnd))
+            {
+                errorMessage = "Bitiş zamanı geçersiz. Örnek format: 00:02:45 veya 02:45";
+                return false;
+            }
+            endTs = parsedEnd;
+        }
+
+        if (endTs.HasValue && endTs.Value <= startTs)
+        {
+            errorMessage = "Bitiş zamanı başlangıç zamanından büyük olmalıdır.";
+            return false;
+        }
+
+        string startFormatted = FormatTimeSpan(startTs);
+        string endFormatted = endTs.HasValue ? FormatTimeSpan(endTs.Value) : "inf";
+        sectionArg = $"*{startFormatted}-{endFormatted}";
+        return true;
     }
 
     public async Task<(bool Ready, string StatusMessage)> EnsureReadyAsync(
@@ -141,10 +222,9 @@ public class YtDlpService
             updateCts.CancelAfter(TimeSpan.FromSeconds(25));
 
             var (exitCode, _, _) = await RunCaptureAsync(["-U"], updateCts.Token);
-            if (exitCode == 0)
-                return (true, "Sistem hazır! Sürüm güncel.");
-
-            return (true, "Sistem hazır (güncelleme kontrolü atlandı).");
+            return exitCode == 0
+                ? (true, "Sistem hazır! Sürüm güncel.")
+                : (true, "Sistem hazır (güncelleme kontrolü atlandı).");
         }
         catch
         {
@@ -152,11 +232,17 @@ public class YtDlpService
         }
     }
 
-    public async Task<VideoMetadata> FetchSingleVideoInfoAsync(string url, CancellationToken ct = default)
+    public async Task<VideoMetadata> FetchSingleVideoInfoAsync(
+        string url,
+        string? cookiesPath = null,
+        CancellationToken ct = default)
     {
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(
-            ["--dump-json", "--no-playlist", "--no-warnings", "--", url], ct);
+        var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
 
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Video bilgisi alınamadı."));
 
@@ -164,11 +250,17 @@ public class YtDlpService
         using var doc = JsonDocument.Parse(firstLine);
         var root = doc.RootElement;
 
+        string duration = "--:--";
+        if (root.TryGetProperty("duration_string", out var durEl) && durEl.ValueKind == JsonValueKind.String)
+            duration = durEl.GetString() ?? "--:--";
+        else if (root.TryGetProperty("duration", out var durSec) && durSec.ValueKind == JsonValueKind.Number)
+            duration = FormatTimeSpan(TimeSpan.FromSeconds(durSec.GetDouble()));
+
         return new VideoMetadata
         {
             Title = root.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "Bilinmeyen Başlık" : "Bilinmeyen Başlık",
             ThumbnailUrl = root.TryGetProperty("thumbnail", out var thEl) ? thEl.GetString() ?? string.Empty : string.Empty,
-            DurationText = root.TryGetProperty("duration_string", out var durEl) ? durEl.GetString() ?? "--:--" : "--:--",
+            DurationText = duration,
             OriginalLanguage = root.TryGetProperty("language", out var langEl) ? langEl.GetString() : null
         };
     }
@@ -176,11 +268,15 @@ public class YtDlpService
     public async Task<PlaylistMetadata> FetchPlaylistInfoAsync(
         string url,
         bool defaultAudioMode,
+        string? cookiesPath = null,
         CancellationToken ct = default)
     {
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(
-            ["--dump-json", "--flat-playlist", "--no-warnings", "--", url], ct);
+        var args = new List<string> { "--dump-json", "--flat-playlist", "--no-warnings" };
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
 
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Oynatma listesi alınamadı."));
 
@@ -205,7 +301,9 @@ public class YtDlpService
                 }
 
                 string id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
-                if (string.IsNullOrWhiteSpace(id)) continue;
+                string directUrl = root.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? string.Empty : string.Empty;
+
+                if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(directUrl)) continue;
 
                 string title = root.TryGetProperty("title", out var titleEl)
                     ? titleEl.GetString() ?? "Bilinmeyen Başlık"
@@ -213,28 +311,42 @@ public class YtDlpService
 
                 if (title is "[Deleted video]" or "[Private video]") continue;
 
+                string thumb = string.Empty;
+                if (root.TryGetProperty("thumbnails", out var thumbsEl) &&
+                    thumbsEl.ValueKind == JsonValueKind.Array &&
+                    thumbsEl.GetArrayLength() > 0 &&
+                    thumbsEl[0].TryGetProperty("url", out var firstThumbUrl))
+                {
+                    thumb = firstThumbUrl.GetString() ?? string.Empty;
+                }
+
                 metadata.Items.Add(new PlaylistItem
                 {
                     Index = index++,
                     Id = id,
+                    DirectUrl = directUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? directUrl : string.Empty,
+                    Thumbnail = thumb,
                     Title = title,
                     IsAudioMode = defaultAudioMode
                 });
             }
-            catch (JsonException)
-            {
-                // Bozuk tek satır tüm listeyi çökertmesin
-            }
+            catch (JsonException) { }
         }
 
         return metadata;
     }
 
-    public async Task<List<string>> FetchSubtitlesAsync(string url, CancellationToken ct = default)
+    public async Task<List<string>> FetchSubtitlesAsync(
+        string url,
+        string? cookiesPath = null,
+        CancellationToken ct = default)
     {
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(
-            ["--dump-json", "--no-playlist", "--no-warnings", "--", url], ct);
+        var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
 
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Altyazı bilgisi alınamadı."));
 
@@ -257,7 +369,6 @@ public class YtDlpService
             }
         }
 
-        // Öncelikli dilleri manuel listenin en üstüne al
         var orderedManual = manualSubs
             .OrderBy(lang => GetLanguagePriority(lang, videoLang))
             .ThenBy(lang => lang, StringComparer.OrdinalIgnoreCase)
@@ -289,11 +400,17 @@ public class YtDlpService
         return [.. orderedManual, .. orderedAuto];
     }
 
-    public async Task<List<VideoFormatInfo>> FetchFormatsAsync(string url, CancellationToken ct = default)
+    public async Task<List<VideoFormatInfo>> FetchFormatsAsync(
+        string url,
+        string? cookiesPath = null,
+        CancellationToken ct = default)
     {
-        var (exitCode, stdout, stderr) = await RunCaptureAsync(
-            ["--dump-json", "--no-playlist", "--no-warnings", "--", url], ct);
+        var args = new List<string> { "--dump-json", "--no-playlist", "--no-warnings" };
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
 
+        var (exitCode, stdout, stderr) = await RunCaptureAsync(args, ct);
         if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException(ExtractFriendlyError(stderr, "Format listesi alınamadı."));
 
@@ -354,6 +471,73 @@ public class YtDlpService
             .ToList();
     }
 
+    public async Task<DownloadResult> DownloadThumbnailOnlyAsync(
+        string url,
+        string outputDir,
+        string? cookiesPath = null,
+        CancellationToken ct = default)
+    {
+        string targetDir = Path.Combine(outputDir, "Kapaklar");
+        Directory.CreateDirectory(targetDir);
+
+        var args = new List<string>
+        {
+            "--skip-download",
+            "--no-playlist",
+            "--no-warnings",
+            "--windows-filenames",
+            "--write-thumbnail",
+            "--convert-thumbnails", "jpg",
+            "--ffmpeg-location", AppDir,
+            "-o", Path.Combine(targetDir, "%(title)s.%(ext)s")
+        };
+
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
+
+        var (exitCode, _, stderr) = await RunCaptureAsync(args, ct);
+        return exitCode == 0
+            ? new DownloadResult(true, false, OutputFilePath: targetDir)
+            : new DownloadResult(false, false, ErrorMessage: ExtractFriendlyError(stderr, "Kapak indirilemedi."));
+    }
+
+    public async Task<DownloadResult> DownloadSubtitleOnlyAsync(
+        string url,
+        string subtitleLang,
+        string outputDir,
+        string? cookiesPath = null,
+        CancellationToken ct = default)
+    {
+        string targetDir = Path.Combine(outputDir, "Altyazilar");
+        Directory.CreateDirectory(targetDir);
+
+        bool isAuto = subtitleLang.Contains("(Oto)", StringComparison.OrdinalIgnoreCase);
+        string cleanLang = subtitleLang.Replace(" (Oto)", "", StringComparison.OrdinalIgnoreCase).Trim();
+
+        var args = new List<string>
+        {
+            "--skip-download",
+            "--no-playlist",
+            "--no-warnings",
+            "--windows-filenames",
+            isAuto ? "--write-auto-subs" : "--write-subs",
+            "--sub-langs", cleanLang,
+            "--convert-subs", "srt",
+            "--ffmpeg-location", AppDir,
+            "-o", Path.Combine(targetDir, "%(title)s.%(ext)s")
+        };
+
+        AddCookiesArg(args, cookiesPath);
+        args.Add("--");
+        args.Add(url);
+
+        var (exitCode, _, stderr) = await RunCaptureAsync(args, ct);
+        return exitCode == 0
+            ? new DownloadResult(true, false, OutputFilePath: targetDir)
+            : new DownloadResult(false, false, ErrorMessage: ExtractFriendlyError(stderr, "Altyazı indirilemedi."));
+    }
+
     public async Task<DownloadResult> DownloadAsync(
         DownloadRequest request,
         IProgress<DownloadProgressInfo> progress,
@@ -363,6 +547,9 @@ public class YtDlpService
         var psi = CreateStartInfo(args);
 
         var stderrTail = new ConcurrentQueue<string>();
+        string? finalFilePath = null;
+        bool skippedByArchive = false;
+
         string currentIcon = request.IsAudioOnly ? "🎵" : "🎬";
         string displayTitle = request.IsPlaylistItem
             ? $"{request.ItemIndex:00} - {request.VideoTitle}"
@@ -377,13 +564,34 @@ public class YtDlpService
 
         using var process = new Process { StartInfo = psi };
 
-        process.OutputDataReceived += (_, e) =>
+        process.OutputDataReceived += (sender, e) =>
         {
             if (ct.IsCancellationRequested || string.IsNullOrEmpty(e.Data)) return;
+
+            if (e.Data.StartsWith(FinalFileMarker, StringComparison.Ordinal))
+            {
+                string captured = e.Data[FinalFileMarker.Length..].Trim();
+                if (!string.IsNullOrWhiteSpace(captured) && !captured.Equals("NA", StringComparison.OrdinalIgnoreCase))
+                    finalFilePath = captured;
+                return;
+            }
+
+            if (ArchiveSkipRegex.IsMatch(e.Data))
+            {
+                skippedByArchive = true;
+                progress.Report(new DownloadProgressInfo
+                {
+                    Progress = 1.0,
+                    CurrentFileLabel = $"⏭ Arşivde mevcut: {displayTitle}",
+                    ProgressText = "Arşivde kayıtlı olduğu için atlandı."
+                });
+                return;
+            }
+
             HandleOutputLine(e.Data, request, currentIcon, progress);
         };
 
-        process.ErrorDataReceived += (s, e) =>
+        process.ErrorDataReceived += (sender, e) =>
         {
             if (ct.IsCancellationRequested || string.IsNullOrEmpty(e.Data)) return;
             stderrTail.Enqueue(e.Data);
@@ -406,16 +614,13 @@ public class YtDlpService
                 if (!process.HasExited)
                     process.Kill(entireProcessTree: true);
             }
-            catch
-            {
-                // Süreç zaten kapanmış olabilir
-            }
+            catch { }
         });
 
         try
         {
             if (!process.Start())
-                return new DownloadResult(false, false, "yt-dlp süreci başlatılamadı.");
+                return new DownloadResult(false, false, ErrorMessage: "yt-dlp süreci başlatılamadı.");
 
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
@@ -423,23 +628,29 @@ public class YtDlpService
             await process.WaitForExitAsync(CancellationToken.None);
 
             if (ct.IsCancellationRequested)
-                return new DownloadResult(false, true, "Kullanıcı iptal etti.");
+                return new DownloadResult(false, true, ErrorMessage: "Kullanıcı iptal etti.");
 
             if (process.ExitCode != 0)
             {
-                string err = ExtractFriendlyError(string.Join("\n", stderrTail), $"İndirme hata koduyla sonlandı ({process.ExitCode}).");
-                return new DownloadResult(false, false, err);
+                string err = ExtractFriendlyError(
+                    string.Join("\n", stderrTail),
+                    $"İndirme hata koduyla sonlandı ({process.ExitCode}).");
+                return new DownloadResult(false, false, ErrorMessage: err);
             }
 
-            return new DownloadResult(true, false);
+            return new DownloadResult(
+                Success: true,
+                WasCancelled: false,
+                SkippedByArchive: skippedByArchive,
+                OutputFilePath: finalFilePath);
         }
         catch (OperationCanceledException)
         {
-            return new DownloadResult(false, true, "Kullanıcı iptal etti.");
+            return new DownloadResult(false, true, ErrorMessage: "Kullanıcı iptal etti.");
         }
         catch (Exception ex)
         {
-            return new DownloadResult(false, false, ex.Message);
+            return new DownloadResult(false, false, ErrorMessage: ex.Message);
         }
     }
 
@@ -459,6 +670,8 @@ public class YtDlpService
             "--no-color",
             "--no-warnings",
             "--no-playlist",
+            "--no-simulate",
+            "--print", $"after_move:{FinalFileMarker}%(filepath)s",
             "--continue",
             "--windows-filenames",
             "--no-write-info-json",
@@ -468,25 +681,76 @@ public class YtDlpService
             "--http-chunk-size", req.IsAudioOnly ? "10M" : "5M"
         };
 
+        AddCookiesArg(args, req.CookiesFilePath);
+
+        if (!string.IsNullOrWhiteSpace(req.ArchiveFilePath))
+        {
+            args.Add("--download-archive");
+            args.Add(req.ArchiveFilePath);
+        }
+
+        if (!string.IsNullOrWhiteSpace(req.RateLimit))
+        {
+            args.Add("--limit-rate");
+            args.Add(req.RateLimit);
+        }
+
+        if (!string.IsNullOrWhiteSpace(req.ClipSection))
+        {
+            args.Add("--download-sections");
+            args.Add(req.ClipSection);
+        }
+
         if (req.UseSponsorBlock)
         {
             args.Add("--sponsorblock-remove");
             args.Add("all");
         }
 
+        if (req.EmbedChapters)
+            args.Add("--embed-chapters");
+
+        if (req.SplitChapters)
+        {
+            args.Add("--split-chapters");
+            args.Add("-o");
+            args.Add($"chapter:{Path.Combine(req.OutputDirectory, "Bolumler", "%(title)s", "%(section_number)02d - %(section_title)s.%(ext)s")}");
+        }
+
         if (req.IsAudioOnly)
         {
-            string kbps = Regex.Match(req.GlobalQuality, @"\d+").Value;
-            if (string.IsNullOrEmpty(kbps)) kbps = "192";
+            string audioSelector = req.PreferOriginalAudio
+                ? "bestaudio[format_note*=original]/bestaudio/best"
+                : "bestaudio/best";
+
+            string formatName = req.AudioFormat switch
+            {
+                AudioFormatType.M4a => "m4a",
+                AudioFormatType.Opus => "opus",
+                AudioFormatType.Flac => "flac",
+                AudioFormatType.Wav => "wav",
+                _ => "mp3"
+            };
 
             args.AddRange([
-                "-f", "bestaudio/best",
+                "-f", audioSelector,
                 "-x",
-                "--audio-format", "mp3",
-                "--audio-quality", $"{kbps}K",
-                "--embed-metadata",
-                "--embed-thumbnail"
+                "--audio-format", formatName,
+                "--embed-metadata"
             ]);
+
+            bool isLossless = req.AudioFormat is AudioFormatType.Flac or AudioFormatType.Wav;
+            if (!isLossless)
+            {
+                string kbps = Regex.Match(req.GlobalQuality, @"\d+").Value;
+                if (string.IsNullOrEmpty(kbps)) kbps = "192";
+                args.Add("--audio-quality");
+                args.Add($"{kbps}K");
+            }
+
+            // WAV konteyneri kapak gömmeyi desteklemediği için atlanır
+            if (req.AudioFormat != AudioFormatType.Wav)
+                args.Add("--embed-thumbnail");
         }
         else
         {
@@ -495,9 +759,10 @@ public class YtDlpService
                 ? "mkv"
                 : "mp4";
 
+            string audioGroup = BuildAudioGroupForVideo(req.CodecPreference, req.PreferOriginalAudio);
             string formatExpr = isCustomFormat
-                ? $"{req.CustomFormatId}+bestaudio[ext=m4a]/{req.CustomFormatId}+bestaudio/bestvideo+bestaudio/best"
-                : BuildVideoFormatExpression(req.GlobalQuality, req.CodecPreference);
+                ? $"{req.CustomFormatId}+{audioGroup}/bestvideo+bestaudio/best"
+                : BuildVideoFormatExpression(req.GlobalQuality, req.CodecPreference, audioGroup);
 
             args.AddRange([
                 "-f", formatExpr,
@@ -528,29 +793,24 @@ public class YtDlpService
         return args;
     }
 
-    private static string BuildFileSuffix(DownloadRequest req, bool isCustomFormat)
+    private static string BuildAudioGroupForVideo(VideoCodecPreference codec, bool preferOriginal)
     {
-        if (isCustomFormat)
+        if (codec == VideoCodecPreference.Vp9)
         {
-            var match = Regex.Match(req.CustomFormatName ?? string.Empty, @"\d{3,4}p");
-            string res = match.Success ? match.Value : "Ozel";
-            return $"{res}_{req.CustomFormatId}";
+            return preferOriginal
+                ? "(bestaudio[format_note*=original]/bestaudio)"
+                : "bestaudio";
         }
 
-        if (req.IsAudioOnly)
-        {
-            string kbpsNum = Regex.Match(req.GlobalQuality, @"\d+").Value;
-            return string.IsNullOrEmpty(kbpsNum) ? "Ses" : $"Ses_{kbpsNum}K";
-        }
-
-        if (req.GlobalQuality.Contains("En İyi", StringComparison.OrdinalIgnoreCase))
-            return "Maksimum";
-
-        string resNum = Regex.Match(req.GlobalQuality, @"\d{3,4}").Value;
-        return string.IsNullOrEmpty(resNum) ? "Video" : $"{resNum}p";
+        return preferOriginal
+            ? "(bestaudio[format_note*=original][ext=m4a]/bestaudio[format_note*=original]/bestaudio[ext=m4a]/bestaudio)"
+            : "(bestaudio[ext=m4a]/bestaudio)";
     }
 
-    private static string BuildVideoFormatExpression(string globalQuality, VideoCodecPreference codec)
+    private static string BuildVideoFormatExpression(
+        string globalQuality,
+        VideoCodecPreference codec,
+        string audioGroup)
     {
         string codecFilter = codec switch
         {
@@ -560,28 +820,52 @@ public class YtDlpService
             _ => string.Empty
         };
 
-        string audioPref = codec == VideoCodecPreference.Vp9
-            ? "bestaudio"
-            : "bestaudio[ext=m4a]/bestaudio";
-
         if (globalQuality.Contains("En İyi", StringComparison.OrdinalIgnoreCase))
         {
             return string.IsNullOrEmpty(codecFilter)
-                ? $"bestvideo+{audioPref}/bestvideo+bestaudio/best"
-                : $"bestvideo{codecFilter}+{audioPref}/bestvideo+bestaudio/best";
+                ? $"bestvideo+{audioGroup}/bestvideo+bestaudio/best"
+                : $"bestvideo{codecFilter}+{audioGroup}/bestvideo+{audioGroup}/best";
         }
 
         string res = Regex.Match(globalQuality, @"\d{3,4}").Value;
         if (string.IsNullOrEmpty(res))
         {
             return string.IsNullOrEmpty(codecFilter)
-                ? $"bestvideo+{audioPref}/best"
-                : $"bestvideo{codecFilter}+{audioPref}/bestvideo+bestaudio/best";
+                ? $"bestvideo+{audioGroup}/best"
+                : $"bestvideo{codecFilter}+{audioGroup}/bestvideo+{audioGroup}/best";
         }
 
         return string.IsNullOrEmpty(codecFilter)
-            ? $"bestvideo[height<={res}]+{audioPref}/best[height<={res}]/best"
-            : $"bestvideo{codecFilter}[height<={res}]+{audioPref}/bestvideo[height<={res}]+bestaudio/best[height<={res}]/best";
+            ? $"bestvideo[height<={res}]+{audioGroup}/best[height<={res}]/best"
+            : $"bestvideo{codecFilter}[height<={res}]+{audioGroup}/bestvideo[height<={res}]+{audioGroup}/best[height<={res}]/best";
+    }
+
+    private static string BuildFileSuffix(DownloadRequest req, bool isCustomFormat)
+    {
+        string clipTag = !string.IsNullOrWhiteSpace(req.ClipSection) ? "_Kesit" : string.Empty;
+
+        if (isCustomFormat)
+        {
+            var match = Regex.Match(req.CustomFormatName ?? string.Empty, @"\d{3,4}p");
+            string res = match.Success ? match.Value : "Ozel";
+            return $"{res}_{req.CustomFormatId}{clipTag}";
+        }
+
+        if (req.IsAudioOnly)
+        {
+            string fmt = req.AudioFormat.ToString().ToUpperInvariant();
+            if (req.AudioFormat is AudioFormatType.Flac or AudioFormatType.Wav)
+                return $"{fmt}_Kayipsiz{clipTag}";
+
+            string kbpsNum = Regex.Match(req.GlobalQuality, @"\d+").Value;
+            return string.IsNullOrEmpty(kbpsNum) ? $"{fmt}{clipTag}" : $"{fmt}_{kbpsNum}K{clipTag}";
+        }
+
+        if (req.GlobalQuality.Contains("En İyi", StringComparison.OrdinalIgnoreCase))
+            return $"Maksimum{clipTag}";
+
+        string resNum = Regex.Match(req.GlobalQuality, @"\d{3,4}").Value;
+        return string.IsNullOrEmpty(resNum) ? $"Video{clipTag}" : $"{resNum}p{clipTag}";
     }
 
     private static void HandleOutputLine(
@@ -619,7 +903,7 @@ public class YtDlpService
             string eta = progMatch.Groups[3].Success ? progMatch.Groups[3].Value : string.Empty;
 
             var sb = new StringBuilder();
-            if (req.IsPlaylistItem) sb.Append($"[{currentIcon} {req.ItemIndex}/{req.TotalCount}] ");
+            if (req.TotalCount > 1) sb.Append($"[{currentIcon} {req.ItemIndex}/{req.TotalCount}] ");
             sb.Append($"% {pct:F1}");
             if (!string.IsNullOrEmpty(speed)) sb.Append($" | {speed}");
             if (!string.IsNullOrEmpty(eta)) sb.Append($" | Kalan: {eta}");
@@ -634,13 +918,14 @@ public class YtDlpService
 
         if (line.Contains("[ExtractAudio]", StringComparison.Ordinal) ||
             line.Contains("[Merger]", StringComparison.Ordinal) ||
-            line.Contains("[EmbedSubtitle]", StringComparison.Ordinal))
+            line.Contains("[EmbedSubtitle]", StringComparison.Ordinal) ||
+            line.Contains("[SplitChapters]", StringComparison.Ordinal))
         {
-            string prefix = req.IsPlaylistItem ? $"[{currentIcon} {req.ItemIndex}/{req.TotalCount}] " : string.Empty;
+            string prefix = req.TotalCount > 1 ? $"[{currentIcon} {req.ItemIndex}/{req.TotalCount}] " : string.Empty;
             progress.Report(new DownloadProgressInfo
             {
                 Progress = 1.0,
-                ProgressText = $"{prefix}İşleniyor (Format/Altyazı birleştiriliyor)..."
+                ProgressText = $"{prefix}İşleniyor (Dönüştürme / Birleştirme)..."
             });
         }
     }
@@ -694,6 +979,54 @@ public class YtDlpService
 
         return psi;
     }
+
+    private static void AddCookiesArg(List<string> args, string? cookiesPath)
+    {
+        if (!string.IsNullOrWhiteSpace(cookiesPath) && File.Exists(cookiesPath))
+        {
+            args.Add("--cookies");
+            args.Add(cookiesPath);
+        }
+    }
+
+    private static bool IsDomainMatch(string host, string domain) =>
+        host.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryParseTime(string input, out TimeSpan result)
+    {
+        result = TimeSpan.Zero;
+        if (Regex.IsMatch(input, @"^\d+$") && double.TryParse(input, out double secs))
+        {
+            result = TimeSpan.FromSeconds(secs);
+            return true;
+        }
+
+        string[] parts = input.Split(':');
+        if (parts.Length == 2 &&
+            int.TryParse(parts[0], out int mm) &&
+            int.TryParse(parts[1], out int ss) &&
+            mm >= 0 && ss >= 0 && ss < 60)
+        {
+            result = new TimeSpan(0, mm, ss);
+            return true;
+        }
+
+        if (parts.Length == 3 &&
+            int.TryParse(parts[0], out int hh) &&
+            int.TryParse(parts[1], out int m) &&
+            int.TryParse(parts[2], out int s) &&
+            hh >= 0 && m >= 0 && m < 60 && s >= 0 && s < 60)
+        {
+            result = new TimeSpan(hh, m, s);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string FormatTimeSpan(TimeSpan ts) =>
+        $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}";
 
     private static int GetLanguagePriority(string langCode, string? videoLang)
     {
