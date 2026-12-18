@@ -48,6 +48,7 @@ public class YtDlpService
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public string AppDir { get; }
+    public string ToolsDir { get; }
     public string YtDlpPath { get; }
     public string FfmpegPath { get; }
 
@@ -55,8 +56,29 @@ public class YtDlpService
     {
         AppDir = AppDomain.CurrentDomain.BaseDirectory
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        YtDlpPath = Path.Combine(AppDir, "yt-dlp.exe");
+
+        // SFX geçici klasöre çıksa bile yt-dlp burada kalıcı ve yazılabilir kalır
+        ToolsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ytDownloaderPro",
+            "bin");
+
+        if (!Directory.Exists(ToolsDir))
+            Directory.CreateDirectory(ToolsDir);
+
+        YtDlpPath = Path.Combine(ToolsDir, "yt-dlp.exe");
         FfmpegPath = Path.Combine(AppDir, "ffmpeg.exe");
+
+        // SFX içinde yt-dlp.exe paketlenmişse ve kalıcı klasörde henüz yoksa ilk seferde kopyala
+        string bundledYtDlp = Path.Combine(AppDir, "yt-dlp.exe");
+        if (!File.Exists(YtDlpPath) && File.Exists(bundledYtDlp))
+        {
+            try
+            {
+                File.Copy(bundledYtDlp, YtDlpPath, overwrite: false);
+            }
+            catch { }
+        }
     }
 
     public bool IsFfmpegAvailable => File.Exists(FfmpegPath);
@@ -99,7 +121,7 @@ public class YtDlpService
         }
         else if (isAutoPaste)
         {
-            // Otomatik panoda rastgele haber/arama linklerini yakalamamak için bilinen medya sitelerini kontrol et
+            // Otomatik panoda rastgele web linklerini yakalamamak için bilinen medya sitelerini kontrol et
             bool isKnownMedia = AutoPasteMediaDomains.Any(d => IsDomainMatch(host, d));
             if (!isKnownMedia) return false;
             if (uri.AbsolutePath.Length <= 1 && string.IsNullOrEmpty(uri.Query)) return false;
@@ -195,6 +217,8 @@ public class YtDlpService
             string tempPath = YtDlpPath + ".tmp";
             try
             {
+                Directory.CreateDirectory(ToolsDir);
+
                 using var response = await HttpClient.GetAsync(
                     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
                     HttpCompletionOption.ResponseHeadersRead,
@@ -669,9 +693,10 @@ public class YtDlpService
             "--newline",
             "--no-color",
             "--no-warnings",
+            "--no-quiet",
             "--no-playlist",
             "--no-simulate",
-            "--print", $"after_move:{FinalFileMarker}%(filepath)s",
+            "--print", $"after_move:{FinalFileMarker}%(filepath,_filename)s",
             "--continue",
             "--windows-filenames",
             "--no-write-info-json",
@@ -761,7 +786,7 @@ public class YtDlpService
 
             string audioGroup = BuildAudioGroupForVideo(req.CodecPreference, req.PreferOriginalAudio);
             string formatExpr = isCustomFormat
-                ? $"{req.CustomFormatId}+{audioGroup}/bestvideo+bestaudio/best"
+                ? $"{req.CustomFormatId}+{audioGroup}/{req.CustomFormatId}/bestvideo+bestaudio/best"
                 : BuildVideoFormatExpression(req.GlobalQuality, req.CodecPreference, audioGroup);
 
             args.AddRange([
@@ -962,7 +987,7 @@ public class YtDlpService
         var psi = new ProcessStartInfo
         {
             FileName = YtDlpPath,
-            WorkingDirectory = AppDir,
+            WorkingDirectory = ToolsDir,
             CreateNoWindow = true,
             UseShellExecute = false,
             RedirectStandardOutput = true,
