@@ -312,19 +312,30 @@ public partial class MainPage : ContentPage
 
     private async void OnSelectCookiesClicked(object? sender, EventArgs e)
     {
-        string? path = await _windowHelper.PickTextFileAsync(Window);
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        if (!_ytDlp.ValidateCookiesFile(path, out string? errorMsg))
+        try
         {
-            await DisplayAlert("Geçersiz Çerez Dosyası", errorMsg, "Tamam");
-            return;
-        }
+            string? initialDir = !string.IsNullOrWhiteSpace(_cookiesPath)
+                ? Path.GetDirectoryName(_cookiesPath)
+                : null;
 
-        _cookiesPath = path;
-        RefreshCookiesDisplay();
-        Preferences.Default.Set("CookiesPath", path);
-        StatusLabel.Text = $"Çerez dosyası aktif: {Path.GetFileName(path)}";
+            string? path = await _windowHelper.PickTextFileAsync(Window, initialDir);
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            if (!_ytDlp.ValidateCookiesFile(path, out string? errorMsg))
+            {
+                await DisplayAlert("Geçersiz Çerez Dosyası", errorMsg, "Tamam");
+                return;
+            }
+
+            _cookiesPath = path;
+            RefreshCookiesDisplay();
+            Preferences.Default.Set("CookiesPath", path);
+            StatusLabel.Text = $"Çerez dosyası aktif: {Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            await DisplayAlert("Dosya Seçme Hatası", $"Dosya penceresi açılamadı: {ex.Message}", "Tamam");
+        }
     }
 
     private void OnClearCookiesClicked(object? sender, EventArgs e)
@@ -503,12 +514,45 @@ public partial class MainPage : ContentPage
 
     private async void OnSelectFolderClicked(object? sender, EventArgs e)
     {
-        string? selectedPath = await _windowHelper.PickFolderAsync(Window);
-        if (string.IsNullOrWhiteSpace(selectedPath)) return;
+        try
+        {
+            string? selectedPath = await _windowHelper.PickFolderAsync(Window, _downloadDir);
+            if (string.IsNullOrWhiteSpace(selectedPath)) return;
 
-        _downloadDir = selectedPath;
-        FolderEntry.Text = _downloadDir;
-        Preferences.Default.Set("DownloadDir", _downloadDir);
+            if (!Directory.Exists(selectedPath))
+                Directory.CreateDirectory(selectedPath);
+
+            _downloadDir = selectedPath;
+            FolderEntry.Text = _downloadDir;
+            Preferences.Default.Set("DownloadDir", _downloadDir);
+        }
+        catch (Exception ex)
+        {
+            // Sistem iletişim kutusunu engellerse elle yol girme yedeği sun
+            string? manualPath = await DisplayPromptAsync(
+                "Klasör Seçilemedi",
+                $"Klasör penceresi açılamadı ({ex.Message}).\nKlasör yolunu doğrudan yapıştırabilirsiniz:",
+                accept: "Kaydet",
+                cancel: "İptal",
+                initialValue: _downloadDir);
+
+            if (!string.IsNullOrWhiteSpace(manualPath))
+            {
+                try
+                {
+                    string trimmed = manualPath.Trim().Trim('"');
+                    if (!Directory.Exists(trimmed)) Directory.CreateDirectory(trimmed);
+
+                    _downloadDir = trimmed;
+                    FolderEntry.Text = _downloadDir;
+                    Preferences.Default.Set("DownloadDir", _downloadDir);
+                }
+                catch (Exception dirEx)
+                {
+                    await DisplayAlert("Geçersiz Yol", dirEx.Message, "Tamam");
+                }
+            }
+        }
     }
 
     private void OnOpenFolderClicked(object? sender, EventArgs e) =>
